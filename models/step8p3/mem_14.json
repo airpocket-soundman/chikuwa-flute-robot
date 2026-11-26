@@ -1,0 +1,68 @@
+{
+  "config": {
+    "memory": "models/step8p2/mem_12b.pt",
+    "ear": "runs/ear/ear_08.pt",
+    "real": [
+      "runs/real/whistle_data",
+      "runs/real/whistle"
+    ],
+    "real_holdout": [
+      "20261124_111404",
+      "20261124_111830",
+      "20261125_115203",
+      "20261126_103658",
+      "20261126_104537",
+      "20261126_105453"
+    ],
+    "songs": 1500,
+    "bins": 48,
+    "steps": 4000,
+    "lr": 0.001,
+    "real_share": 0.5,
+    "out": "runs/memory/mem_14",
+    "seed": 5,
+    "device": "cuda"
+  },
+  "memory_from": "models/step8p2/mem_12b.pt",
+  "before": {
+    "real": {
+      "key_error_new": 334.2539978027344,
+      "key_error_old": 32.451377868652344,
+      "mae_new": 280.4956359863281,
+      "within25_new": 0.03446146574352519,
+      "mae_old": 33.824877498566245,
+      "within25_old": 0.4478906348313078,
+      "songs": 48
+    },
+    "synthetic": {
+      "key_error_new": 605.0257568359375,
+      "key_error_old": 39.38031816482544,
+      "mae_new": 407.5885925292969,
+      "within25_new": 0.09699420001403128,
+      "mae_old": 34.779036951446024,
+      "within25_old": 0.48253114520590656,
+      "songs": 64
+    }
+  },
+  "kept_step": 3000,
+  "kept": {
+    "real": {
+      "key_error_new": 21.83268928527832,
+      "key_error_old": 32.451377868652344,
+      "mae_new": 23.581924438476562,
+      "within25_new": 0.6821588808359372,
+      "mae_old": 33.824877498566245,
+      "within25_old": 0.4478906348313078,
+      "songs": 48
+    },
+    "synthetic": {
+      "key_error_new": 35.81739044189453,
+      "key_error_old": 39.38031816482544,
+      "mae_new": 32.651031494140625,
+      "within25_new": 0.597656648006103,
+      "mae_old": 34.779036951446024,
+      "within25_old": 0.48253114520590656,
+      "songs": 64
+    }
+  }
+}

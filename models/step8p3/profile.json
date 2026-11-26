@@ -1,0 +1,23 @@
+{
+  "name": "step8p3",
+  "title": "step8p3: step8p2 の記憶を mem_14 に（移調を、思い出した曲全体の高さから決める key2）＋「もう一度」で移調を直す練習",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t7_ilc_01_runtime.npz",
+  "valve_runtime": "valve_t7_free_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_14_runtime.npz",
+  "heads": "step8p2_heads.npz",
+  "key_practice": "key_practice.npz"
+}

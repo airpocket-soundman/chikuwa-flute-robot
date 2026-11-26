@@ -399,13 +399,14 @@ class Server:
         listens, the listening ended by itself when the clip ends (to compare versions on the same whistle)."""
         from .step8 import Step8
         self.take(client)
-        key = tuple(req[k] for k in ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads"))
+        key = tuple(req.get(k) for k in ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice"))
         held = getattr(self, "step8_held", None)
         if held is None or held[0] != key:
             from .ear_nn import Ear
             load = lambda path: dict(np.load(path))            # noqa: E731
             held = (key, Step8(Ear(load(req["ear_runtime"])), load(req["memory_runtime"]), load(req["runtime"]),
-                               load(req["valve_runtime"]), load(req["heads"])))
+                               load(req["valve_runtime"]), load(req["heads"]),
+                               key_practice=load(req["key_practice"]) if req.get("key_practice") else None))
             self.step8_held = held
         s8 = held[1]
         again = req.get("start", "listen") == "again"

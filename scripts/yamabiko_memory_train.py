@@ -120,7 +120,10 @@ def recall(model, items, device):
         for i in range(0, len(items), 16):
             ear, _, _, mask = batch(items[i:i + 16], device)
             W, G = model.write(ear, mask)
-            cents, vlog = model.read(W, G, torch.arange(ear.shape[1], device=device))
+            if getattr(model.config, "key2_bins", 0):        # the key read from the whole recalled song
+                cents, vlog = model.read_song(W, G, mask)
+            else:
+                cents, vlog = model.read(W, G, torch.arange(ear.shape[1], device=device))
             for j, (c, _, _) in enumerate(items[i:i + 16]):
                 out.append((cents[j, :len(c)].cpu().numpy(), torch.sigmoid(vlog[j, :len(c)]).cpu().numpy()))
     return out

@@ -822,6 +822,7 @@ class WhistleJob:
             rig.call("step8_start", start=start, ear_runtime=profile["ear_runtime_path"],
                      memory_runtime=profile["memory_runtime_path"], runtime=profile["runtime_path"],
                      valve_runtime=profile["valve_runtime_path"], heads=profile["heads_path"],
+                     **({"key_practice": profile["key_practice_path"]} if profile.get("key_practice_path") else {}),
                      shift_cents=self.shift_for(profile), out=str(out), max_seconds=150,
                      listen_out=str(WHISTLE_DIR / f"{stamp}_whistle.npz") if start == "listen" else None)
             finished_sent = False

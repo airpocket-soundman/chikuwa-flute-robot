@@ -26,6 +26,13 @@ With ``hist_fixed`` the histogram's bins are fixed bumps on the pitch axis (HIST
 extremes' p (taught to be the whistle's pitch / 1000 with the trainer's --key-aux), instead of learned bins:
 the key head then reads where on the pitch axis the whistle sat (mem_10's learned bins left it guessing).
 
+With ``key2_bins`` (mem_14 on) the key is read once more, from the song as recalled: the decoder's whistle
+pitch of every instant listened to, as a soft histogram on the pitch axis (weighted by the recalled voice) and
+its soft highest and lowest, read by a small network ``key2`` (taught the rule's shift, the rest frozen).  The
+recalled pitch is exact up to the key (about 9 cent after the key, mem_12b), so its spread tells where to move
+the song into the flute's range better than what was gathered while listening.  It needs the whole song read
+first (``read_song`` in PyTorch, ``song_shift`` in NumPy; step8p reads the whole song before playing anyway).
+
 The targets taught are those of the rule pipeline today (flute_rl/yamabiko/whistle.py: clean_track, then
 to_target's shift into [low, high] and rests holding the previous pitch), on the whistle's true pitch, in the
 whistle's own time (no lead or tail: the player adds its fixed lead).  ``MemoryRuntime`` is the NumPy version.
@@ -57,6 +64,7 @@ class MemoryConfig:
     hist_bins: int = 0           # a soft histogram of the whistle's height (mem_10 on)
     key_head: bool = False       # the key read by its own network; the decoder gives the whistle's pitch
     hist_fixed: bool = False     # histogram bins fixed on the pitch axis of p (needs extremes)
+    key2_bins: int = 0           # the key read again from the recalled song's pitch histogram (mem_14 on)
 
 
 KEY_MID, KEY_HALF = -1300.0, 1300.0      # the shift's scale: whistles sit above the flute (shift -2600 .. 0)
@@ -66,6 +74,28 @@ HIST_LO, HIST_HI = -600.0, 4200.0        # the fixed histogram's pitch axis (cen
 
 def hist_centres(bins: int) -> np.ndarray:
     return np.linspace(HIST_LO, HIST_HI, bins)
+
+
+def key2_features(raw, voice, bins, beta=10.0, xp=np):
+    """The recalled song's height for key2: a soft histogram of the whistle pitch ``raw`` (cents, (..., L)) on
+    ``bins`` bumps from HIST_LO to HIST_HI, weighted by ``voice`` (0..1), and the soft highest / lowest (in 1000
+    cents).  NumPy (xp=np) or torch (xp=torch): the same sums, so both give the same key."""
+    c = xp.linspace(HIST_LO, HIST_HI, bins) if xp is np else xp.linspace(HIST_LO, HIST_HI, bins, device=raw.device)
+    width = (HIST_HI - HIST_LO) / (bins - 1)
+    d = (raw[..., None] - c) / width
+    e = xp.exp(-.5 * d * d)
+    e = e / (e.sum(-1, keepdims=True) + 1e-9) if xp is np else e / (e.sum(-1, keepdim=True) + 1e-9)
+    w = voice[..., None]
+    mass = (w.sum(-2) + 1e-6)
+    hist = (e * w).sum(-2) / mass
+    p = raw / 1000.0
+    lw = xp.log(xp.clip(voice, 1e-12, None)) if xp is np else xp.log(voice.clamp_min(1e-12))
+    lse = (lambda x: np.log(np.exp(x - x.max(-1, keepdims=True)).sum(-1)) + x.max(-1)) if xp is np \
+        else (lambda x: xp.logsumexp(x, -1))
+    m = xp.log(mass[..., 0])
+    hi = (lse(beta * p + lw) - m) / beta
+    lo = -(lse(-beta * p + lw) - m) / beta
+    return xp.concatenate([hist, hi[..., None], lo[..., None]], -1) if xp is np else xp.cat([hist, hi[..., None], lo[..., None]], -1)
 
 
 def frequencies(config: MemoryConfig) -> np.ndarray:
@@ -126,6 +156,9 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
             if cfg.key_head:
                 self.key = nn.Sequential(nn.Linear(g_dim, cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.hidden),
                                          nn.ReLU(), nn.Linear(cfg.hidden, 1))
+            if cfg.key2_bins:
+                self.key2 = nn.Sequential(nn.Linear(cfg.key2_bins + 2, 128), nn.ReLU(), nn.Linear(128, 128),
+                                          nn.ReLU(), nn.Linear(128, 1))
 
         def code(self, steps):
             angle = 2 * torch.pi * steps[:, None].float() * STEP_S * self.freqs[None]
@@ -173,6 +206,23 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
             mid, half = (self.config.low + self.config.high) / 2, (self.config.high - self.config.low) / 2
             return mid + half * out[..., 0], out[..., 1]
 
+        def read_raw(self, W, G, steps):
+            """-> (the whistle's own pitch (B, T) before the key, voice logit (B, T)) (key_head only)."""
+            r = torch.einsum("bvk,tk->btv", W, self.code(steps))
+            out = self.dec(torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))
+            return RAW_MID + RAW_HALF * out[..., 0], out[..., 1]
+
+        def shift2(self, raw, voice_p):
+            """key2: the key from the recalled song (raw pitch and voice probability of the instants listened to,
+            0 where not listened)."""
+            return KEY_MID + KEY_HALF * self.key2(key2_features(raw, voice_p, self.config.key2_bins, xp=torch))[:, 0]
+
+        def read_song(self, W, G, mask):
+            """The whole song listened to (mask (B, L)) read back with key2: (target cents, voice logit)."""
+            raw, vlog = self.read_raw(W, G, torch.arange(mask.shape[1], device=mask.device))
+            shift = self.shift2(raw, torch.sigmoid(vlog) * mask)
+            return torch.clamp(raw + shift[:, None], self.config.low, self.config.high), vlog
+
         def checkpoint(self, **metadata):
             return {"format": "yamabiko-score-memory-v1", "config": asdict(self.config),
                     "state_dict": self.state_dict(), **metadata}
@@ -187,12 +237,14 @@ def export(model) -> dict:
         a["mem.beta"] = np.array(model.config.beta)
     a["mem.hist_bins"] = np.array(model.config.hist_bins)
     a["mem.hist_fixed"] = np.array(int(model.config.hist_fixed))
-    parts = ("enc", "gen", "dec") + (("key",) if model.config.key_head else ())
+    a["mem.key2_bins"] = np.array(model.config.key2_bins)
+    parts = ("enc", "gen", "dec") + (("key",) if model.config.key_head else ()) + (("key2",) if model.config.key2_bins else ())
     for part in parts:
+        name = "keysong" if part == "key2" else part          # not "key2<i>": the key head's layers are key0, key2, ...
         for i, layer in enumerate(getattr(model, part)):
             if hasattr(layer, "weight"):
-                a[f"mem.{part}{i}.w"] = layer.weight.detach().cpu().numpy().astype(np.float32)
-                a[f"mem.{part}{i}.b"] = layer.bias.detach().cpu().numpy().astype(np.float32)
+                a[f"mem.{name}{i}.w"] = layer.weight.detach().cpu().numpy().astype(np.float32)
+                a[f"mem.{name}{i}.b"] = layer.bias.detach().cpu().numpy().astype(np.float32)
     return a
 
 
@@ -221,7 +273,9 @@ class MemoryRuntime:
         self.beta = float(self.a["mem.beta"]) if "mem.beta" in self.a else None
         self.bins = int(self.a["mem.hist_bins"]) if "mem.hist_bins" in self.a else 0
         self.fixed = bool(int(self.a["mem.hist_fixed"])) if "mem.hist_fixed" in self.a else False
-        self.key = any(k.startswith("mem.key") for k in self.a)
+        self.key = "mem.key0.w" in self.a
+        self.key2_bins = int(self.a["mem.key2_bins"]) if "mem.key2_bins" in self.a else 0
+        self._song_shift = None
         learned = 0 if self.fixed else self.bins
         self.G = np.zeros(self.a[self._last("gen") + ".w"].shape[0] - 1 - (self.beta is not None) - learned, np.float64)
         self.H = np.zeros(self.bins, np.float64)
@@ -230,12 +284,17 @@ class MemoryRuntime:
         self.n = 0
 
     def _last(self, part):
-        return max((k[:-2] for k in self.a if k.startswith(f"mem.{part}") and k.endswith(".w")),
-                   key=lambda s: int(s[len(f"mem.{part}"):]))
+        pre = f"mem.{part}"
+        return max((k[:-2] for k in self.a if k.startswith(pre) and k.endswith(".w") and k[len(pre):-2].isdigit()),
+                   key=lambda s: int(s[len(pre):]))
+
+    def _names(self, part):
+        pre = f"mem.{part}"
+        return sorted({k[:-2] for k in self.a if k.startswith(pre) and k.endswith(".w") and k[len(pre):-2].isdigit()},
+                      key=lambda s: int(s[len(pre):]))
 
     def _mlp(self, part, x):
-        names = sorted({k[:-2] for k in self.a if k.startswith(f"mem.{part}") and k.endswith(".w")},
-                       key=lambda s: int(s[len(f"mem.{part}"):]))
+        names = self._names(part)
         for i, name in enumerate(names):
             x = self.a[name + ".w"] @ x + self.a[name + ".b"]
             if i < len(names) - 1:
@@ -319,8 +378,7 @@ class MemoryRuntime:
         return y[n - 1:n - 1 + steps_to].astype(np.float32)   # y[m] = sum_s v_s g(m - (n - 1) - s): m = t + n - 1
 
     def _mlp_rows(self, part, X):
-        names = sorted({k[:-2] for k in self.a if k.startswith(f"mem.{part}") and k.endswith(".w")},
-                       key=lambda s: int(s[len(f"mem.{part}"):]))
+        names = self._names(part)
         for i, name in enumerate(names):
             X = X @ self.a[name + ".w"].T + self.a[name + ".b"]
             if i < len(names) - 1:
@@ -337,11 +395,43 @@ class MemoryRuntime:
         out = self._mlp_rows("dec", X)
         voice = 1 / (1 + np.exp(-np.clip(out[:, 1], -50.0, 50.0)))
         if self.key:
-            shift = KEY_MID + KEY_HALF * float(self._mlp("key", g.astype(np.float32))[0])
-            cents = np.clip(RAW_MID + RAW_HALF * out[:, 0] + shift, self.low, self.high)
+            cents = np.clip(RAW_MID + RAW_HALF * out[:, 0] + self.shift_of(g), self.low, self.high)
         else:
             cents = (self.low + self.high) / 2 + (self.high - self.low) / 2 * out[:, 0]
         return [(float(c), float(v), float(m)) for c, v, m in zip(cents, voice, rows[:, -1])]
+
+    def shift_of(self, g):
+        """The key (cents added): key2 from the whole song when the memory has it, else the key head."""
+        if self.key2_bins:
+            return self.song_shift()
+        return KEY_MID + KEY_HALF * float(self._mlp("key", g.astype(np.float32))[0])
+
+    def decode_raw_many(self, rows):
+        """(whistle pitch, voice probability, mass) of rows, before the key (key2: the key comes after the whole
+        song is decoded, see ``shift_from_raw``)."""
+        rows = np.asarray(rows, np.float32)
+        g = self._global()
+        X = np.concatenate([rows, np.repeat(g[None].astype(np.float32), len(rows), 0)], 1)
+        out = self._mlp_rows("dec", X)
+        return (RAW_MID + RAW_HALF * out[:, 0].astype(np.float64),
+                1 / (1 + np.exp(-np.clip(out[:, 1].astype(np.float64), -50.0, 50.0))), rows[:, -1].astype(np.float64))
+
+    def shift_from_raw(self, raw, voice):
+        """key2's key from the whole song's whistle pitch and voice (the instants listened to); kept for the song."""
+        feats = key2_features(np.asarray(raw, np.float64), np.asarray(voice, np.float64), self.key2_bins).astype(np.float32)
+        shift = KEY_MID + KEY_HALF * float(self._mlp("keysong", feats)[0])
+        self._song_shift = (self.n, shift)
+        return shift
+
+    def song_shift(self):
+        """key2: every instant listened to read back (one FFT convolution), its whistle pitch and voice made a
+        histogram, the key read from it.  Once per song (kept until the next listen)."""
+        if self._song_shift is not None and self._song_shift[0] == self.n:
+            return self._song_shift[1]
+        n = self.n
+        rows = self.reads_from_kernel(self.kernel(self.kernel_lags(n)), n) if n else np.zeros((0, self._W.shape[0]), np.float32)
+        raw, voice, _ = self.decode_raw_many(rows)
+        return self.shift_from_raw(raw, voice)
 
     def _global(self):
         """What the decoder reads besides W k_t: the mean code G, the extremes and the histogram."""
@@ -379,8 +469,7 @@ class MemoryRuntime:
         out = self._mlp("dec", np.concatenate([r, g]).astype(np.float32))
         voice = float(1 / (1 + np.exp(-np.clip(out[1], -50.0, 50.0))))
         if self.key:
-            shift = KEY_MID + KEY_HALF * float(self._mlp("key", g.astype(np.float32))[0])
-            return float(np.clip(RAW_MID + RAW_HALF * out[0] + shift, self.low, self.high)), voice, float(r[-1])
+            return float(np.clip(RAW_MID + RAW_HALF * out[0] + self.shift_of(g), self.low, self.high)), voice, float(r[-1])
         mid, half = (self.low + self.high) / 2, (self.high - self.low) / 2
         return float(mid + half * out[0]), voice, float(r[-1])
 

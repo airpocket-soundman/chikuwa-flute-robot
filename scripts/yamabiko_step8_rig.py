@@ -9,6 +9,8 @@ flute sounds ~10 s), then the server's step8 listens to the stretch in place of 
 "again" (practice).  Every play's heard pitch is compared with the rule's score of the same stretch
 (score_memory.teacher on YIN, moved by the calibration's shift, the player's lead and tail), on the settled note
 time: hit within 25 cent, in key (after the median offset), and the stop time against the score's end.
+A version without step8's heads (e.g. step7_practice) plays the rule's score of the stretch itself, as an array
+(the server's play, with practice): the baseline of a score kept outside the networks.
 The flute sounds all through.  Writes runs/real/eval/<stamp>_step8_rig.json.
 """
 from __future__ import annotations
@@ -112,7 +114,9 @@ def main():
     rows = []
     for step in args.steps:
         p = profiles[step]
-        paths = {k: remote_path(p, k + "_path") for k in ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads")}
+        step8 = bool(p.get("heads_path"))
+        keys = ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice") if step8             else ("ear_runtime", "runtime", "valve_runtime")
+        paths = {k: remote_path(p, k + "_path") for k in keys if p.get(k + "_path")}
         tune = rig.call("tune", timeout=60, runtime=paths["runtime"], fan=p.get("fan", .8), ear="nn",
                         ear_runtime=paths["ear_runtime"])
         shift = float(tune["shift_cents"])
@@ -125,17 +129,29 @@ def main():
             ref_c = np.r_[np.full(LEAD_STEPS, t[0][0]), t[0], np.full(TAIL_STEPS, t[0][-1])]
             ref_v = np.r_[np.zeros(LEAD_STEPS, bool), t[1], np.zeros(TAIL_STEPS, bool)]
             end_should = LEAD_STEPS + int(np.flatnonzero(t[1])[-1]) + 1 + TAIL_STEPS
+            target = None
+            if not step8:                              # the rule's score as an array, on the UNO Q
+                local = work / f"target_{name.replace('#', '_')}.npz"
+                np.savez(local, cents=ref_c.astype(np.float32), voice=ref_v)
+                target = f"{UNOQ_ROOT}/runs/real/eval/{stamp}_{local.name}"
+                subprocess.run(["scp", "-q", str(local), f"unoq:{target}"], check=True)
             for play in range(1, args.plays + 1):
                 out = f"{UNOQ_ROOT}/runs/real/eval/{stamp}_{step}_{name.replace('#', '_')}_play{play}.npz"
-                extra = {"clip_pcm16_b64": base64.b64encode(pcm.astype("<i2").tobytes()).decode()} if play == 1 else {}
-                rig.call("step8_start", start="listen" if play == 1 else "again", shift_cents=shift, out=out,
-                         max_seconds=90, **paths, **extra)
-                while True:
-                    st = rig.call("step8_status")
-                    if not st["active"]:
-                        result = st["result"] or {}
-                        break
-                    time.sleep(.2)
+                if step8:
+                    extra = {"clip_pcm16_b64": base64.b64encode(pcm.astype("<i2").tobytes()).decode()} if play == 1 else {}
+                    rig.call("step8_start", start="listen" if play == 1 else "again", shift_cents=shift, out=out,
+                             max_seconds=90, **paths, **extra)
+                    while True:
+                        st = rig.call("step8_status")
+                        if not st["active"]:
+                            result = st["result"] or {}
+                            break
+                        time.sleep(.2)
+                else:
+                    r = rig.call("play", timeout=120, runtime=paths["runtime"], valve_runtime=paths.get("valve_runtime"),
+                                 target=target, ear="nn", ear_runtime=paths["ear_runtime"], fan=p.get("fan", .8),
+                                 shift_cents=shift, practice=True, out=out)
+                    result = {"played": True, "stopped": r.get("stopped")}
                 if not result.get("played"):
                     print(f"  {name} play {play}: nothing played ({result})", flush=True)
                     break

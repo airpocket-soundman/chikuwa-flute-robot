@@ -58,17 +58,22 @@ class Recalled:
     memory only when first asked for.  Supports ``len`` and integer or list indexing, as the arrays it stands
     in for."""
 
-    def __init__(self, memory, listened, shift, field):
+    def __init__(self, memory, listened, shift, field, adjust=0.0):
         self.memory, self.n, self.shift, self.field = memory, listened, shift, field
         self.cache = memory_cache(memory)
+        self.adjust = adjust                       # key practice: cents added to the memory's key (key2 memories)
 
     def __len__(self):
         return LEAD_STEPS + self.n + TAIL_STEPS
 
     def _one(self, t):
         u = int(t) - LEAD_STEPS
-        cents, p, _ = self.cache(min(max(u, 0), self.n - 1))
+        i = min(max(u, 0), self.n - 1)
+        cents, p, _ = self.cache(i)
         if self.field == "cents":
+            if self.adjust and getattr(self.memory, "_rawvals", None) is not None:   # the key moved by practice
+                raw = self.memory._rawvals[0][i]
+                cents = min(max(raw + self.memory._song_shift[1] + self.adjust, self.memory.low), self.memory.high)
             return cents + self.shift
         return bool(0 <= u < self.n and p >= .5)
 
@@ -92,8 +97,11 @@ def memory_cache(memory):
 
 
 class Step8:
-    def __init__(self, ear, memory_arrays, actuator_arrays, valve_arrays, heads, max_cents_above: float = 250.0):
+    def __init__(self, ear, memory_arrays, actuator_arrays, valve_arrays, heads, max_cents_above: float = 250.0,
+                 key_practice=None):
         self.ear = ear
+        from .key_practice import KeyPractice
+        self.key_practice = KeyPractice(key_practice) if key_practice is not None else None
         self.memory_arrays = memory_arrays
         self.actuator_arrays, self.valve_arrays = actuator_arrays, valve_arrays
         self.h = {k: np.asarray(v) for k, v in heads.items()}
@@ -106,7 +114,8 @@ class Step8:
         from .ear_nn import Ear
         load = lambda p: dict(np.load(p))
         return cls(Ear(load(profile["ear_runtime_path"])), load(profile["memory_runtime_path"]),
-                   load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"]))
+                   load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"]),
+                   key_practice=load(profile["key_practice_path"]) if profile.get("key_practice_path") else None)
 
     def reset(self):
         self.mode = IDLE
@@ -115,6 +124,7 @@ class Step8:
         self.player = None
         self.played = None          # (memory, shift) the player last played: the same again is practice
         self.plays = 0              # plays of the song held (1 = the first)
+        self.key_adjust = 0.0       # key practice: cents the key has been moved by, for the song held
         self.tau = 0
 
     # ----- the two new small networks ----------------------------------------------------------------
@@ -176,8 +186,13 @@ class Step8:
         self._mid = n // 2
         again = self.player is not None and self.played == (id(self.memory), shift)
         if not again:
+            self.key_adjust = 0.0
+        elif self.key_practice is not None:            # key practice: the last play moves the key of this one
+            self.key_adjust += self._key_correction(shift)
+        if not again:
             self.player = WithValve(runtime_for(dict(self.actuator_arrays)), dict(self.valve_arrays))
-        cents, voice = Recalled(self.memory, n, shift, "cents"), Recalled(self.memory, n, shift, "voice")
+        cents = Recalled(self.memory, n, shift, "cents", self.key_adjust)
+        voice = Recalled(self.memory, n, shift, "voice")
         # practice: the same song again keeps the actuator's record of the play before (step7_practice reads it)
         self.player.prepare(np.zeros(len(cents)), np.zeros(len(cents), bool), keep_song_memory=again)
         self.played = (id(self.memory), shift)
@@ -195,12 +210,33 @@ class Step8:
         else:
             self._stage = "kernel"
             self._lags = self.memory.kernel_lags(self._upto)
-            self._g, self._parts, self._next = [], [], 0
+            self._g, self._parts, self._next, self._raw = [], [], 0, []
             width = len(self.memory._V[0])
             self._cols = [slice(c, min(c + 16, width)) for c in range(0, width, 16)]   # the convolution in pieces
             budget = max(1, WARM_STEPS - 40 - len(self._cols))
             self._lags_per_tick = max(1, -(-len(self._lags) // (budget // 3)))
             self._rows_per_tick = max(1, -(-self._upto // (2 * budget // 3)))
+
+    def _key_correction(self, shift):
+        """Cents to move the key by, from the play just ended (the actuator's record of it: heard - score) and the
+        score as the memory gives it (key2 memories: its pitch before the range's clamp)."""
+        from .key_practice import features
+        act = getattr(self.player, "act", self.player)
+        rec, rawvals = getattr(act, "rec", None), getattr(self.memory, "_rawvals", None)
+        if rec is None or rawvals is None:
+            return 0.0
+        played = self.player.cents                      # the score of the play just ended (with its key)
+        T = len(rec["err"])
+        u = np.arange(T) - LEAD_STEPS
+        i = np.clip(u, 0, self.memory.n - 1)
+        inside = (u >= 0) & (u < self.memory.n)
+        moved = rawvals[0][i] + self.memory._song_shift[1] + self.key_adjust
+        cents = np.clip(moved, self.memory.low, self.memory.high)
+        voice = (rawvals[1][i] >= .5) & inside
+        pitch = cents + np.asarray(rec["err"]) * act.scale
+        del played
+        x = features(pitch, np.asarray(rec["valid"]) > .5, cents, voice, moved, inside, self.memory.low, self.memory.high)
+        return float(np.clip(self.key_practice.correction(x), -400.0, 400.0))
 
     def _prefetch(self, all_now=False):
         """A piece of the reads ahead (all that is left with ``all_now``)."""
@@ -222,10 +258,21 @@ class Step8:
             else:
                 k = self._upto if all_now else self._rows_per_tick
                 a, b = self._next, min(self._next + k, self._upto)
-                for i, r in zip(range(a, b), self.memory.decode_many(self._rows[a:b])):
-                    self.memory._reads.setdefault(i, r)
+                if getattr(self.memory, "key2_bins", 0):          # key2: pitch before the key, the key at the end
+                    self._raw.append(self.memory.decode_raw_many(self._rows[a:b]))
+                else:
+                    for i, r in zip(range(a, b), self.memory.decode_many(self._rows[a:b])):
+                        self.memory._reads.setdefault(i, r)
                 self._next = b
                 if b >= self._upto:
+                    if getattr(self.memory, "key2_bins", 0):
+                        raw, voice, mass = (np.concatenate(x) for x in zip(*self._raw))
+                        n = self.memory.n
+                        shift = self.memory.shift_from_raw(raw[:n], voice[:n])
+                        cents = np.clip(raw + shift, self.memory.low, self.memory.high)
+                        self.memory._rawvals = (raw, voice)          # for key practice (the pitch before the key)
+                        for i in range(self._upto):
+                            self.memory._reads.setdefault(i, (float(cents[i]), float(voice[i]), float(mass[i])))
                     self._stage = None
             if not all_now:
                 return
