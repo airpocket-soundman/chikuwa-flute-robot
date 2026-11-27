@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import zlib
 import pathlib
 import sys
 import time
@@ -68,10 +69,40 @@ def make(rng, count, seconds, ear, config, device):
     return items
 
 
-def real_items(folders, holdout, ear, config, device, rng, crops=8, seconds=(4.0, 20.0), kinds=("whistle",)):
+def pitch_shift(pcm, cents, n_fft=1024, hop=128):
+    """``pcm`` (int16 or float) moved by ``cents``, its length kept: a phase vocoder stretches it in time by the
+    ratio, then it is resampled back to its length (a whistle is nearly one sine, so this is clean)."""
+    from scipy.signal import resample
+    x = np.asarray(pcm, np.float64)
+    r = 2.0 ** (cents / 1200.0)
+    win = np.hanning(n_fft)
+    frames = np.lib.stride_tricks.sliding_window_view(np.r_[np.zeros(n_fft), x, np.zeros(n_fft)], n_fft)[::hop] * win
+    spec = np.fft.rfft(frames, axis=1)
+    steps = np.arange(0, len(spec) - 1, 1.0 / r)                       # read the frames at 1/r: r times longer
+    expected = 2 * np.pi * hop * np.arange(spec.shape[1]) / n_fft
+    phase = np.angle(spec[0]); out = np.zeros((len(steps), spec.shape[1]), complex)
+    for i, t in enumerate(steps):
+        k = int(t); f = t - k
+        mag = (1 - f) * np.abs(spec[k]) + f * np.abs(spec[k + 1])
+        out[i] = mag * np.exp(1j * phase)
+        d = np.angle(spec[k + 1]) - np.angle(spec[k]) - expected
+        phase = phase + expected + (d + np.pi) % (2 * np.pi) - np.pi
+    y = np.zeros(len(steps) * hop + n_fft); norm = np.zeros_like(y)
+    for i, fr in enumerate(np.fft.irfft(out, n_fft, axis=1)):
+        y[i * hop:i * hop + n_fft] += fr * win; norm[i * hop:i * hop + n_fft] += win ** 2
+    y = (y / np.maximum(norm, 1e-3))[n_fft:n_fft + int(round(len(x) * r))]
+    y = resample(y, len(x))
+    return np.clip(y, -32768, 32767).astype(np.asarray(pcm).dtype) if np.asarray(pcm).dtype == np.int16 else y.astype(np.float32)
+
+
+def real_items(folders, holdout, ear, config, device, rng, crops=8, seconds=(4.0, 20.0), kinds=("whistle",),
+               transpose=0, transpose_cents=600.0, test_shift=0.0):
     """Songs cut from whistles recorded on the rig (the page's takes of kind whistle, and the whistle copy's
     recordings): ``crops`` stretches of ``seconds`` per take, the teacher made from YIN as the whistle copy does.
-    Returns (training items, held-out items); the takes named in ``holdout`` only give held-out items."""
+    Returns (training items, held-out items); the takes named in ``holdout`` only give held-out items.
+    ``transpose``: also that many copies of every training take, its sound moved by up to +-``transpose_cents``
+    (one person whistles in about one octave; the copies cover more).  ``test_shift``: the held-out takes moved
+    by +-this many cents (alternately up and down; to see how the models hold outside the whistles' range)."""
     from flute_rl.yamabiko.whistle import whistle_track
     train, test = [], []
     for folder in folders:
@@ -81,22 +112,30 @@ def real_items(folders, holdout, ear, config, device, rng, crops=8, seconds=(4.0
             d = np.load(path)
             if "pcm" not in d.files or ("kind" in d.files and str(d["kind"]) not in kinds):
                 continue
-            pcm = d["pcm"]
-            codes = ear_codes(ear, pcm / 32768.0, device)
-            n = len(codes)
-            track = np.r_[np.nan, whistle_track(pcm, 16000)][:n]   # whistle_track centres one hop later
-            track = np.r_[track, np.full(n - len(track), np.nan)]
             held = any(h in path.stem for h in holdout)
-            r = np.random.default_rng(abs(hash(path.stem)) % 2**32) if held else rng
-            for _ in range(crops):
-                length = int(min(n, r.uniform(*seconds) * 100))
-                start = int(r.integers(0, max(1, n - length + 1)))
-                t = teacher(track[start:start + length], config, WHISTLE)
-                if t is None or t[1].sum() < 50:
-                    continue
-                target = torch.tensor(t[0]); target.shift = teacher_shift(track[start:start + length], config, WHISTLE)
-                item = (codes[start:start + length], target, torch.tensor(t[1]))
-                (test if held else train).append(item)
+            base = d["pcm"]
+            base_track = whistle_track(base, 16000)
+            moves = [0.0]
+            if held and test_shift:
+                moves = [test_shift * (1 if len(test) % 2 == 0 else -1)]
+            elif not held and transpose:
+                moves += list(rng.uniform(-transpose_cents, transpose_cents, transpose))
+            for move in moves:
+              pcm = pitch_shift(base, move) if move else base
+              codes = ear_codes(ear, pcm / 32768.0, device)
+              n = len(codes)
+              track = np.r_[np.nan, base_track * 2.0 ** (move / 1200.0)][:n]   # whistle_track centres one hop later
+              track = np.r_[track, np.full(n - len(track), np.nan)]
+              r = np.random.default_rng(zlib.crc32(path.stem.encode())) if held else rng
+              for _ in range(crops):
+                  length = int(min(n, r.uniform(*seconds) * 100))
+                  start = int(r.integers(0, max(1, n - length + 1)))
+                  t = teacher(track[start:start + length], config, WHISTLE)
+                  if t is None or t[1].sum() < 50:
+                      continue
+                  target = torch.tensor(t[0]); target.shift = teacher_shift(track[start:start + length], config, WHISTLE)
+                  item = (codes[start:start + length], target, torch.tensor(t[1]))
+                  (test if held else train).append(item)
     return train, test
 
 
@@ -234,17 +273,24 @@ def main():
     ap.add_argument("--key-head", action="store_true", help="read the key with its own network (pitch + shift)")
     ap.add_argument("--hist-fixed", action="store_true", help="histogram bins fixed on the pitch axis of p (with --key-aux)")
     ap.add_argument("--key-loss", type=float, default=1.0, help="weight of teaching the key head the rule's shift")
+    ap.add_argument("--transpose", type=int, default=0,
+                    help="also this many copies of every real training take, its sound moved by up to +-600 cent")
+    ap.add_argument("--init", default=None, help="start from this memory checkpoint (its config kept)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
     torch.manual_seed(args.seed)
     config = MemoryConfig(keys=args.keys, max_hz=args.max_hz, extremes=args.extremes, value=args.value,
                           hist_bins=args.hist_bins, key_head=args.key_head, hist_fixed=args.hist_fixed)
+    init = torch.load(args.init, map_location=dev, weights_only=False) if args.init else None
+    if init:
+        config = MemoryConfig(**init["config"])
     ear = load_ear(args.ear, dev)
     started = time.time()
     train = make(np.random.default_rng(args.seed), args.songs, (3.0, 20.0), ear, config, dev)
     tests = {s: make(np.random.default_rng(args.seed + 100 + s), 32, float(s), ear, config, dev) for s in (5, 10, 20, 30)}
-    real_train, real_test = (real_items(args.real, args.real_holdout, ear, config, dev, np.random.default_rng(args.seed + 7))
+    real_train, real_test = (real_items(args.real, args.real_holdout, ear, config, dev, np.random.default_rng(args.seed + 7),
+                                                transpose=args.transpose)
                              if args.real else ([], []))
     extra_train, extra_test = (real_items(args.extra, ["_test"], ear, config, dev, np.random.default_rng(args.seed + 9),
                                           crops=args.extra_crops) if args.extra else ([], []))
@@ -252,6 +298,8 @@ def main():
           f"for training, {len(real_test)} held out; extra {len(extra_train)} / {len(extra_test)}  "
           f"{time.time() - started:.0f}s", flush=True)
     model = torch_model(config).to(dev)
+    if init:
+        model.load_state_dict(init["state_dict"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.steps)
     rng = np.random.default_rng(args.seed + 1)

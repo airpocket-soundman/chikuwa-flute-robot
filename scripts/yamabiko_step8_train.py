@@ -28,7 +28,7 @@ from torch import nn
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts"))
 from flute_rl.yamabiko.score_memory import MemoryConfig, torch_model  # noqa: E402
-from flute_rl.yamabiko.step8 import END_LOOK, TAIL_STEPS  # noqa: E402
+from flute_rl.yamabiko.step8 import END_LOOK, TAIL_STEPS, ahead_of  # noqa: E402
 from yamabiko_memory_train import load_ear, make, real_items  # noqa: E402
 
 FAN = .8
@@ -132,16 +132,24 @@ def memory_reads(memory, items, device, extra=300):
     return out
 
 
-def end_data(reads, rng, per_song=200):
+def end_x(prob, mass, n, u, listened):
+    """end_features for instants ``u`` (step8.end_features; ``listened``: with the listening's end and what is ahead)."""
+    ref = max(mass[n // 2], 1e-6)
+    x = np.concatenate([np.stack([prob[np.maximum(u + o, 0)], mass[np.maximum(u + o, 0)] / ref], 1) for o in END_LOOK], 1)
+    if listened:
+        ahead = ahead_of(prob[:n])[np.clip(u + max(END_LOOK) + 1, 0, n)]
+        x = np.concatenate([x, np.clip((u - n) / 100.0, -5, 5)[:, None], ahead[:, None]], 1)
+    return x
+
+
+def end_data(reads, rng, per_song=200, listened=True):
     xs, ys = [], []
-    look = np.array(END_LOOK)
     for prob, mass, n, last in reads:
-        ref = max(mass[n // 2], 1e-6)
         boundary = last + 1 + TAIL_STEPS
-        # many instants near the boundary, some anywhere
+        # many instants near the boundary, some anywhere, and some in the song's longest rest
         u = np.r_[rng.integers(0, n + 250, per_song // 2), boundary + rng.integers(-80, 80, per_song // 2)]
         u = np.clip(u, 0, len(prob) - max(END_LOOK) - 1)
-        x = np.concatenate([np.stack([prob[np.maximum(u + o, 0)], mass[np.maximum(u + o, 0)] / ref], 1) for o in look], 1)
+        x = end_x(prob, mass, n, u, listened)
         xs.append(x); ys.append((u >= boundary).astype(np.float32))
     return np.concatenate(xs).astype(np.float32), np.concatenate(ys)
 
@@ -149,13 +157,11 @@ def end_data(reads, rng, per_song=200):
 def end_timing(end, reads, device):
     """Seconds between where the end network first fires and where it should (last note + tail), per song."""
     err = []
-    look = np.array(END_LOOK)
+    listened = end[0].weight.shape[1] == 2 * len(END_LOOK) + 2
     with torch.no_grad():
         for prob, mass, n, last in reads:
-            ref = max(mass[n // 2], 1e-6)
             u = np.arange(0, len(prob) - max(END_LOOK) - 1)
-            x = np.concatenate([np.stack([prob[np.maximum(u + o, 0)], mass[np.maximum(u + o, 0)] / ref], 1)
-                                for o in look], 1).astype(np.float32)
+            x = end_x(prob, mass, n, u, listened).astype(np.float32)
             p = torch.sigmoid(end(torch.tensor(x, device=device)))[:, 0].cpu().numpy()
             fired = np.flatnonzero(p >= .5)
             at = fired[0] if len(fired) else len(u)
@@ -171,6 +177,8 @@ def main():
     ap.add_argument("--memory", required=True)
     ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
     ap.add_argument("--songs", type=int, default=400)
+    ap.add_argument("--real-holdout", nargs="*", default=["20261124_111404", "20261124_111830", "20261125_115203",
+                                                          "20261126_103658", "20261126_104537", "20261126_105453"])
     ap.add_argument("--out", default="models/step8/step8_heads")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
@@ -187,7 +195,7 @@ def main():
     test = make(np.random.default_rng(22), 64, (3.0, 20.0), ear, memory.config, dev)
     real_test = []
     if args.real:
-        real_train, real_test = real_items(args.real, [], ear, memory.config, dev, np.random.default_rng(23), crops=4)
+        real_train, real_test = real_items(args.real, args.real_holdout, ear, memory.config, dev, np.random.default_rng(23), crops=4)
         train += real_train
     rng = np.random.default_rng(5)
     x, y = end_data(memory_reads(memory, train, dev), rng)
@@ -200,6 +208,7 @@ def main():
         loss = F.binary_cross_entropy_with_logits(end(xt[i])[:, 0], yt[i])
         opt.zero_grad(); loss.backward(); opt.step()
     report = {"conductor": cond_report, "end_synthetic": end_timing(end, memory_reads(memory, test, dev), dev),
+              **({"end_real_holdout": end_timing(end, memory_reads(memory, real_test, dev), dev)} if real_test else {}),
               "memory": args.memory, "ear": args.ear}
     print(json.dumps(report, indent=2), flush=True)
 

@@ -65,6 +65,8 @@ class MemoryConfig:
     key_head: bool = False       # the key read by its own network; the decoder gives the whistle's pitch
     hist_fixed: bool = False     # histogram bins fixed on the pitch axis of p (needs extremes)
     key2_bins: int = 0           # the key read again from the recalled song's pitch histogram (mem_14 on)
+    key_pct: float = 0.0         # > 0: key2 replaced by the rule's own sum on the recalled song (mem_18 on):
+                                 # the instants with voice >= key_pct, their 2nd and 98th percentile
 
 
 KEY_MID, KEY_HALF = -1300.0, 1300.0      # the shift's scale: whistles sit above the flute (shift -2600 .. 0)
@@ -123,6 +125,24 @@ def teacher(cents: np.ndarray, config: MemoryConfig, whistle: dict | None = None
         if not voiced[i]:
             held[i] = held[i - 1]
     return held.astype(np.float32), voiced
+
+
+def key_from_raw(raw, voice, config, xp=np):
+    """The rule's key (``teacher_shift``'s sum) on the song as recalled: the middle of the flute's range minus the
+    middle of the recalled whistle pitch's 2nd and 98th percentile, over the instants whose voice probability is
+    at least ``config.key_pct``.  The recalled pitch is within a few cents of the whistle's inside the notes, so
+    this finds the rule's key far better than key2's learned read of a histogram with bins 100 cent wide (mem_14,
+    rig held out: mean error 28 -> 13 cent, within 25 cent 56 -> 92 % of the songs)."""
+    on = voice >= config.key_pct
+    mid = (config.low + config.high) / 2
+    if xp is np:
+        if on.sum() < 2:
+            return 0.0
+        return mid - (np.percentile(raw[on], 2) + np.percentile(raw[on], 98)) / 2
+    if int(on.sum()) < 2:
+        return raw.new_zeros(())
+    q = xp.quantile(raw[on], xp.tensor([.02, .98], device=raw.device, dtype=raw.dtype))
+    return mid - q.sum() / 2
 
 
 def teacher_shift(cents: np.ndarray, config: MemoryConfig, whistle: dict | None = None) -> float:
@@ -215,6 +235,8 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
         def shift2(self, raw, voice_p):
             """key2: the key from the recalled song (raw pitch and voice probability of the instants listened to,
             0 where not listened)."""
+            if self.config.key_pct:
+                return torch.stack([key_from_raw(r, v, self.config, xp=torch) for r, v in zip(raw, voice_p)])
             return KEY_MID + KEY_HALF * self.key2(key2_features(raw, voice_p, self.config.key2_bins, xp=torch))[:, 0]
 
         def read_song(self, W, G, mask):
@@ -238,6 +260,7 @@ def export(model) -> dict:
     a["mem.hist_bins"] = np.array(model.config.hist_bins)
     a["mem.hist_fixed"] = np.array(int(model.config.hist_fixed))
     a["mem.key2_bins"] = np.array(model.config.key2_bins)
+    a["mem.key_pct"] = np.array(model.config.key_pct)
     parts = ("enc", "gen", "dec") + (("key",) if model.config.key_head else ()) + (("key2",) if model.config.key2_bins else ())
     for part in parts:
         name = "keysong" if part == "key2" else part          # not "key2<i>": the key head's layers are key0, key2, ...
@@ -275,6 +298,7 @@ class MemoryRuntime:
         self.fixed = bool(int(self.a["mem.hist_fixed"])) if "mem.hist_fixed" in self.a else False
         self.key = "mem.key0.w" in self.a
         self.key2_bins = int(self.a["mem.key2_bins"]) if "mem.key2_bins" in self.a else 0
+        self.key_pct = float(self.a["mem.key_pct"]) if "mem.key_pct" in self.a else 0.0
         self._song_shift = None
         learned = 0 if self.fixed else self.bins
         self.G = np.zeros(self.a[self._last("gen") + ".w"].shape[0] - 1 - (self.beta is not None) - learned, np.float64)
@@ -418,8 +442,12 @@ class MemoryRuntime:
 
     def shift_from_raw(self, raw, voice):
         """key2's key from the whole song's whistle pitch and voice (the instants listened to); kept for the song."""
-        feats = key2_features(np.asarray(raw, np.float64), np.asarray(voice, np.float64), self.key2_bins).astype(np.float32)
-        shift = KEY_MID + KEY_HALF * float(self._mlp("keysong", feats)[0])
+        if self.key_pct:
+            shift = float(key_from_raw(np.asarray(raw, np.float64), np.asarray(voice, np.float64),
+                                       MemoryConfig(low=self.low, high=self.high, key_pct=self.key_pct)))
+        else:
+            feats = key2_features(np.asarray(raw, np.float64), np.asarray(voice, np.float64), self.key2_bins).astype(np.float32)
+            shift = KEY_MID + KEY_HALF * float(self._mlp("keysong", feats)[0])
         self._song_shift = (self.n, shift)
         return shift
 

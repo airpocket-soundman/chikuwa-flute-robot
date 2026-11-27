@@ -43,14 +43,28 @@ END_LOOK = (-80, -60, -40, -20, 0, 10, 20, 40, 60, 80, 120)   # instants around 
 MAX_PLAY_STEPS = 60 * 100                # a listening longer than this is cut (a limit, as the plan's 60 s)
 
 
-def end_features(reads, u, mass_ref):
+def end_features(reads, u, mass_ref, n=None, ahead=None):
     """The end network's input at play head ``u`` (memory instants): voice probability and the written mass
-    (relative to the middle of the song) at ``u + END_LOOK`` (not before 0).  ``reads(i)`` -> (cents, prob, mass)."""
+    (relative to the middle of the song) at ``u + END_LOOK`` (not before 0).  ``reads(i)`` -> (cents, prob, mass).
+    With ``n`` (heads from step8p4 on): also how far the play head is from the end of the listening (in 1 s,
+    within +-5) and ``ahead``, the highest voice probability after the window (from u + 121 to the end of the
+    listening): a rest longer than the window inside a song looked like its end (step8p3 stopped a held-out
+    song 5 s early)."""
     f = []
     for o in END_LOOK:
         _, p, m = reads(max(u + o, 0))
         f += [p, m / mass_ref]
+    if n is not None:
+        f += [float(np.clip((u - n) / 100.0, -5.0, 5.0)), float(ahead)]
     return np.array(f, np.float32)
+
+
+def ahead_of(probs):
+    """For every instant i: the highest of ``probs`` after i + max(END_LOOK) (0 past the end)."""
+    out = np.zeros(len(probs) + 1)
+    for i in range(len(probs) - 1, -1, -1):
+        out[i] = max(out[i + 1], probs[i])
+    return out
 
 
 class Recalled:
@@ -66,15 +80,41 @@ class Recalled:
     def __len__(self):
         return LEAD_STEPS + self.n + TAIL_STEPS
 
+    def _last_voiced(self, i):
+        """The instant whose pitch instant ``i`` plays: ``i`` in a note, the last note's in a rest (the first
+        note's before it), as the rule's score holds a rest at the previous pitch.  The memory's pitch in a
+        rest means nothing (some 200 cent off): played, the slider went there in every rest and back after
+        (in the simulator 0.55 -> 0.81 of settled note time within 25 cent in key, the rule's score 0.84)."""
+        held = self.memory.__dict__.setdefault("_held", {})
+        if i in held:
+            return held[i]
+        path, j = [], i
+        while j >= 0 and j not in held and self.cache(j)[1] < .5:
+            path.append(j); j -= 1
+        if j < 0:                                     # before the first note: the first note
+            k = 0
+            while k < self.n - 1 and self.cache(k)[1] < .5:
+                k += 1
+            src = k
+        elif j in held:
+            src = held[j]
+        else:
+            src = held[j] = j
+        for k in path:
+            held[k] = src
+        return held[i]
+
     def _one(self, t):
         u = int(t) - LEAD_STEPS
         i = min(max(u, 0), self.n - 1)
-        cents, p, _ = self.cache(i)
         if self.field == "cents":
+            i = self._last_voiced(i)
+            cents, p, _ = self.cache(i)
             if self.adjust and getattr(self.memory, "_rawvals", None) is not None:   # the key moved by practice
                 raw = self.memory._rawvals[0][i]
                 cents = min(max(raw + self.memory._song_shift[1] + self.adjust, self.memory.low), self.memory.high)
             return cents + self.shift
+        cents, p, _ = self.cache(i)
         return bool(0 <= u < self.n and p >= .5)
 
     def __getitem__(self, idx):
@@ -140,7 +180,14 @@ class Step8:
         return int(np.argmax(out[:3])), float(sigmoid(out[3]))
 
     def end_net(self, u):
-        x = end_features(self.reads, u, self.mass_ref)
+        if self.h["s8.end.0.w"].shape[1] == 2 * len(END_LOOK) + 2:      # heads with the listening's end
+            n = self.memory.n
+            if getattr(self, "_ahead", None) is None or len(self._ahead) != n + 1:
+                self._ahead = ahead_of([self.reads(i)[1] for i in range(n)])
+            j = min(max(u + max(END_LOOK) + 1, 0), n)
+            x = end_features(self.reads, u, self.mass_ref, n, self._ahead[j])
+        else:
+            x = end_features(self.reads, u, self.mass_ref)
         y = np.maximum(self.h["s8.end.0.w"] @ x + self.h["s8.end.0.b"], 0.0)
         return float(sigmoid(self.h["s8.end.2.w"] @ y + self.h["s8.end.2.b"])[0])
 

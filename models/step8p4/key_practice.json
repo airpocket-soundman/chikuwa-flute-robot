@@ -1,0 +1,95 @@
+{
+  "config": {
+    "memory": "runs/memory/mem_14.pt",
+    "ear": "runs/ear/ear_08.pt",
+    "actuator": "models/step8p2/nn_f80_t7_ilc_01.pt",
+    "twin": "runs/real/twin_y1f80_05.json",
+    "real": [
+      "runs/real/whistle_data",
+      "runs/real/whistle"
+    ],
+    "real_holdout": [
+      "20261124_111404",
+      "20261124_111830",
+      "20261125_115203",
+      "20261126_103658",
+      "20261126_104537",
+      "20261126_105453"
+    ],
+    "songs": 600,
+    "batches": 24,
+    "steps": 3000,
+    "max_steps": 1200,
+    "out": "models/step8p3/key_practice",
+    "seed": 9,
+    "device": "cuda"
+  },
+  "small errors, kept key": [
+    {
+      "key_error": 34.0,
+      "hit": 0.31,
+      "hit_in_key": 0.701
+    },
+    {
+      "key_error": 34.0,
+      "hit": 0.312,
+      "hit_in_key": 0.691
+    },
+    {
+      "key_error": 34.0,
+      "hit": 0.321,
+      "hit_in_key": 0.689
+    }
+  ],
+  "small errors, practice": [
+    {
+      "key_error": 34.0,
+      "hit": 0.31,
+      "hit_in_key": 0.701
+    },
+    {
+      "key_error": 29.4,
+      "hit": 0.353,
+      "hit_in_key": 0.688
+    },
+    {
+      "key_error": 38.8,
+      "hit": 0.324,
+      "hit_in_key": 0.673
+    }
+  ],
+  "large errors, kept key": [
+    {
+      "key_error": 198.3,
+      "hit": 0.013,
+      "hit_in_key": 0.661
+    },
+    {
+      "key_error": 198.3,
+      "hit": 0.013,
+      "hit_in_key": 0.638
+    },
+    {
+      "key_error": 198.3,
+      "hit": 0.007,
+      "hit_in_key": 0.653
+    }
+  ],
+  "large errors, practice": [
+    {
+      "key_error": 198.3,
+      "hit": 0.013,
+      "hit_in_key": 0.661
+    },
+    {
+      "key_error": 34.0,
+      "hit": 0.31,
+      "hit_in_key": 0.687
+    },
+    {
+      "key_error": 36.9,
+      "hit": 0.335,
+      "hit_in_key": 0.675
+    }
+  ]
+}

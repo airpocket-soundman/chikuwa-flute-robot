@@ -1,0 +1,23 @@
+{
+  "name": "step8p4",
+  "title": "step8p4: step8p3 の記憶を mem_18 に（移調を、思い出した曲の音高から規則と同じ式で決める）＋休符では直前の音高を保つ＋終わりの判定に聞いた長さと先の音の有無",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t7_ilc_01_runtime.npz",
+  "valve_runtime": "valve_t7_free_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_18_runtime.npz",
+  "heads": "step8p4_heads.npz",
+  "key_practice": "key_practice.npz"
+}
