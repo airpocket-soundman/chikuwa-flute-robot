@@ -16,6 +16,7 @@ in the stem are scored apart (``extra_holdout``), so ``real_holdout`` stays the 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import zlib
 import pathlib
@@ -276,6 +277,10 @@ def main():
     ap.add_argument("--transpose", type=int, default=0,
                     help="also this many copies of every real training take, its sound moved by up to +-600 cent")
     ap.add_argument("--init", default=None, help="start from this memory checkpoint (its config kept)")
+    ap.add_argument("--rule-key", type=float, default=0.0,
+                    help="key_pct mode (mem_18 on): the pitch taught before the key (the whistle's own, not through the "
+                         "key head) and the rule's sum on the recalled song taught the rule's shift, with this weight")
+    ap.add_argument("--key-pct", type=float, default=None, help="set MemoryConfig.key_pct (0.8 for the rule's sum)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
@@ -285,6 +290,8 @@ def main():
     init = torch.load(args.init, map_location=dev, weights_only=False) if args.init else None
     if init:
         config = MemoryConfig(**init["config"])
+    if args.key_pct is not None:
+        config = dataclasses.replace(config, key_pct=args.key_pct)
     ear = load_ear(args.ear, dev)
     started = time.time()
     train = make(np.random.default_rng(args.seed), args.songs, (3.0, 20.0), ear, config, dev)
@@ -311,8 +318,16 @@ def main():
         chosen += [extra_train[i] for i in rng.choice(len(extra_train), e)] if e else []
         ear_b, target, voice, mask = batch(chosen, dev)
         W, G = model.write(ear_b, mask)
-        cents, vlog = model.read(W, G, torch.arange(ear_b.shape[1], device=dev))
-        pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
+        if args.rule_key:      # the pitch before the key, and the key by the rule's own sum on it (mem_18's runtime)
+            raw, vlog = model.read_raw(W, G, torch.arange(ear_b.shape[1], device=dev))
+            whistle = target - target.shifts[:, None]
+            inside = mask * ((target > config.low + 1) & (target < config.high - 1)).float()   # not where the rule clipped
+            pitch = (F.smooth_l1_loss(raw / 100, whistle / 100, beta=args.beta, reduction="none") * (1 + voice) * inside).sum() / inside.sum()
+            key = model.shift2(raw, torch.sigmoid(vlog) * mask)
+            pitch = pitch + args.rule_key * F.smooth_l1_loss(key / 100, target.shifts / 100, beta=.25)
+        else:
+            cents, vlog = model.read(W, G, torch.arange(ear_b.shape[1], device=dev))
+            pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
         loss = pitch + (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * mask).sum() / mask.sum()
         if config.key_head and args.key_loss:          # the key head, taught the rule's shift itself
             loss = loss + args.key_loss * F.smooth_l1_loss(model.shift(G) / 100, target.shifts / 100, beta=.25)
