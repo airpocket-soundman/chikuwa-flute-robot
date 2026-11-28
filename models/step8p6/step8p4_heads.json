@@ -1,0 +1,22 @@
+{
+  "conductor": {
+    "mode_accuracy": 1.0,
+    "fan_max_error": 0.054746389389038086
+  },
+  "end_synthetic": {
+    "mean_s": -0.06125,
+    "abs_mean_s": 0.07,
+    "early_over_0.3s": 0.09375,
+    "late_over_0.5s": 0.0,
+    "songs": 64
+  },
+  "end_real_holdout": {
+    "mean_s": -0.3429166666666666,
+    "abs_mean_s": 0.34708333333333324,
+    "early_over_0.3s": 0.2916666666666667,
+    "late_over_0.5s": 0.0,
+    "songs": 24
+  },
+  "memory": "runs/memory/mem_18.pt",
+  "ear": "runs/ear/ear_08.pt"
+}
