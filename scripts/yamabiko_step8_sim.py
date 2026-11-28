@@ -85,14 +85,14 @@ def whistles(args, rng):
             pcm = d["pcm"]
             track = np.r_[np.nan, whistle_track(pcm, 16000)]
             for k in range(args.songs):
-                sec = rng.uniform(4, 12)
+                sec = rng.uniform(*args.seconds)
                 start = int(rng.integers(0, max(1, len(pcm) - int(sec * 16000))))
                 seg = pcm[start:start + int(sec * 16000)]
                 f0 = start // HOP
                 out.append((f"{path.stem}#{k}", seg / 32768.0, track[f0:f0 + len(frames_of(seg))]))
     else:
         for k in range(args.songs):
-            x, cents, _ = phrase(rng, float(rng.uniform(4, 12)))
+            x, cents, _ = phrase(rng, float(rng.uniform(*args.seconds)))
             x = x + rng.normal(0, 10 ** (rng.uniform(-75, -60) / 20), len(x)).astype(np.float32)
             out.append((f"synth#{k}", x, cents))
     return out
@@ -144,6 +144,7 @@ def main():
     ap.add_argument("--rigs", type=int, default=8)
     ap.add_argument("--real", nargs="*", default=None, help="folders of rig recordings: cut whistles from the held-out takes")
     ap.add_argument("--real-holdout", nargs="*", default=["20261124_111404", "20261124_111830"])
+    ap.add_argument("--seconds", type=float, nargs=2, default=(4.0, 12.0), help="shortest and longest song (s)")
     ap.add_argument("--seed", type=int, default=5)
     ap.add_argument("--json", default=None)
     ap.add_argument("--plays", type=int, default=1, help="times the song is played (practice from the second)")
