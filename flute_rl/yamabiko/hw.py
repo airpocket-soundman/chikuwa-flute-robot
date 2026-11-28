@@ -123,6 +123,9 @@ class Link:
         self.status: Status | None = None
         self.texts: list[str] = []
         self.panel_events: list[bytes] = []     # what the touch panel asked for ('U' packets)
+        self.fan_wanted = (False, 0.0)          # the fan as last asked for (``fan``)
+        self.fan_resent_at = 0.0
+        self.fan_resends = 0                    # times the fan was switched on again (it had been switched off)
 
     def close(self) -> None:
         os.close(self.fd)
@@ -144,9 +147,26 @@ class Link:
     def command(self, pwm: float, valve: bool, brake: bool = False) -> None:
         p = int(round(max(-1.0, min(1.0, float(pwm))) * 1000.0))
         self.send(b"C" + struct.pack("<hB", p, (1 if valve else 0) | (2 if brake else 0)))
+        self.keep_fan()
 
     def fan(self, on: bool, duty: float) -> None:
+        self.fan_wanted = (bool(on), float(duty))
         self.send(b"F" + struct.pack("<BH", 1 if on else 0, int(round(max(0.0, min(1.0, duty)) * 1000))))
+
+    def keep_fan(self) -> None:
+        """The fan on again if the firmware switched it off.  When no command comes for 100 ms (the UNO Q's
+        Python stalls now and then) the firmware stops everything; the next command brings the actuator and the
+        valve back, but the fan stays off until it is asked for again: the step8 loop asked every 0.5 s, the
+        array plays only at their start, and the air stopped in the middle of plays (2026-11-27)."""
+        on, duty = self.fan_wanted
+        st = self.status
+        if not on or st is None or st.flags & FLAG_FAN:
+            return
+        now = time.monotonic()
+        if now - self.fan_resent_at >= .05:           # the status comes every 10 ms: not again before it shows
+            self.fan_resent_at = now
+            self.fan_resends += 1
+            self.send(b"F" + struct.pack("<BH", 1, int(round(max(0.0, min(1.0, duty)) * 1000))))
 
     def valve_positions(self, open_pos: int, closed_pos: int, move_ms: int) -> None:
         self.send(b"K" + struct.pack("<HHH", open_pos, closed_pos, move_ms))

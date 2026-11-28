@@ -136,7 +136,7 @@ class Server:
                "pitch_conf": round(conf, 3), "audio_gaps": self.link.audio.gaps, "link_bad": self.link.bad}
         if st is not None:
             out.update({"mcu_ms": st.ms, "applied_pwm": st.pwm / 1000, "isense_mv": st.isense_mv,
-                        "isense_peak_mv": st.isense_peak_mv, "fan_rpm": st.fan_rpm, "button_count": st.buttons,
+                        "isense_peak_mv": st.isense_peak_mv, "fan_rpm": st.fan_rpm, "fan_resends": self.link.fan_resends, "button_count": st.buttons,
                         "button_held": bool(st.flags & FLAG_BUTTON), "valve_open": bool(st.flags & FLAG_VALVE),
                         "fan_switch": bool(st.flags & FLAG_FAN), "fw_timeout": bool(st.flags & FLAG_TIMEOUT),
                         "servo_answering": not st.flags & FLAG_SERVO_SILENT, "servo_pos": st.servo_pos,
