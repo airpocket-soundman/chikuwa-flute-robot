@@ -125,7 +125,7 @@ def real_items(folders, holdout, ear, config, device, rng, crops=8, seconds=(4.0
               pcm = pitch_shift(base, move) if move else base
               codes = ear_codes(ear, pcm / 32768.0, device)
               n = len(codes)
-              track = np.r_[np.nan, base_track * 2.0 ** (move / 1200.0)][:n]   # whistle_track centres one hop later
+              track = np.r_[np.nan, base_track + move][:n]   # cents: the copy moved by ``move`` (whistle_track centres one hop later)
               track = np.r_[track, np.full(n - len(track), np.nan)]
               r = np.random.default_rng(zlib.crc32(path.stem.encode())) if held else rng
               for _ in range(crops):
@@ -280,6 +280,8 @@ def main():
     ap.add_argument("--rule-key", type=float, default=0.0,
                     help="key_pct mode (mem_18 on): the pitch taught before the key (the whistle's own, not through the "
                          "key head) and the rule's sum on the recalled song taught the rule's shift, with this weight")
+    ap.add_argument("--max-seconds", type=float, default=20.0, help="longest synthetic song to learn from (step8 listens up to 60 s)")
+    ap.add_argument("--voice-weight", type=float, default=1.0, help="weight of the voice (sound or rest) loss")
     ap.add_argument("--key-pct", type=float, default=None, help="set MemoryConfig.key_pct (0.8 for the rule's sum)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -294,8 +296,8 @@ def main():
         config = dataclasses.replace(config, key_pct=args.key_pct)
     ear = load_ear(args.ear, dev)
     started = time.time()
-    train = make(np.random.default_rng(args.seed), args.songs, (3.0, 20.0), ear, config, dev)
-    tests = {s: make(np.random.default_rng(args.seed + 100 + s), 32, float(s), ear, config, dev) for s in (5, 10, 20, 30)}
+    train = make(np.random.default_rng(args.seed), args.songs, (3.0, args.max_seconds), ear, config, dev)
+    tests = {s: make(np.random.default_rng(args.seed + 100 + s), 32, float(s), ear, config, dev) for s in (5, 10, 20, 30, 45, 60)}
     real_train, real_test = (real_items(args.real, args.real_holdout, ear, config, dev, np.random.default_rng(args.seed + 7),
                                                 transpose=args.transpose)
                              if args.real else ([], []))
@@ -328,7 +330,7 @@ def main():
         else:
             cents, vlog = model.read(W, G, torch.arange(ear_b.shape[1], device=dev))
             pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
-        loss = pitch + (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * mask).sum() / mask.sum()
+        loss = pitch + args.voice_weight * (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * mask).sum() / mask.sum()
         if config.key_head and args.key_loss:          # the key head, taught the rule's shift itself
             loss = loss + args.key_loss * F.smooth_l1_loss(model.shift(G) / 100, target.shifts / 100, beta=.25)
         if args.key_aux:                              # the key: p of every heard note ~ the whistle's pitch
