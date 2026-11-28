@@ -368,8 +368,8 @@ class NNRuntime(Runtime):
         self.heard, self.valid = (float(heard) if valid else 0.0), bool(valid)
         if self.nn_rig:
             self._write_rig()
-        if self.nn_prev:                                   # this play's record, for the next play
-            t = self._t
+        if self.nn_prev and self._t < len(self.rec["err"]):   # this play's record, for the next play (step8 may
+            t = self._t                                          # play on past the song's end: not recorded)
             self.rec["err"][t] = ((self.heard - self.cents[t]) / self.scale) if self.valid else 0.0
             self.rec["valid"][t] = float(self.valid)
             self.rec["pwm"][t] = self.pwm
