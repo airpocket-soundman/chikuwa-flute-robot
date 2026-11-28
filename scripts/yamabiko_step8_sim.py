@@ -76,7 +76,7 @@ def whistles(args, rng):
     out = []
     if args.real:
         from flute_rl.yamabiko.whistle import whistle_track
-        for path in sorted(pathlib.Path(args.real).glob("*.npz")):
+        for path in sorted(p for folder in args.real for p in pathlib.Path(folder).glob("*.npz")):
             if not any(h in path.stem for h in args.real_holdout):
                 continue
             d = np.load(path)
@@ -142,7 +142,7 @@ def main():
     ap.add_argument("--baseline", default="step7c")
     ap.add_argument("--songs", type=int, default=8)
     ap.add_argument("--rigs", type=int, default=8)
-    ap.add_argument("--real", default=None, help="folder of rig recordings: cut whistles from the held-out takes")
+    ap.add_argument("--real", nargs="*", default=None, help="folders of rig recordings: cut whistles from the held-out takes")
     ap.add_argument("--real-holdout", nargs="*", default=["20261124_111404", "20261124_111830"])
     ap.add_argument("--seed", type=int, default=5)
     ap.add_argument("--json", default=None)
