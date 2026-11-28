@@ -40,6 +40,7 @@ MODES = ("idle", "listen", "play")
 LEAD_STEPS, TAIL_STEPS = 60, 60          # as score_from_recording
 WARM_STEPS, HOMING_STEPS = 300, 130      # as the server: fan spin-up (valve shut), then homing at full reverse
 END_LOOK = (-80, -60, -40, -20, 0, 10, 20, 40, 60, 80, 120)   # instants around the play head the end network reads
+KEY_PRACTICE_MIN = 80.0                  # cents: key practice's smaller corrections are not used
 MAX_PLAY_STEPS = 60 * 100                # a listening longer than this is cut (a limit, as the plan's 60 s)
 
 
@@ -283,7 +284,10 @@ class Step8:
         pitch = cents + np.asarray(rec["err"]) * act.scale
         del played
         x = features(pitch, np.asarray(rec["valid"]) > .5, cents, voice, moved, inside, self.memory.low, self.memory.high)
-        return float(np.clip(self.key_practice.correction(x), -400.0, 400.0))
+        c = float(np.clip(self.key_practice.correction(x), -400.0, 400.0))
+        # only a key well off is moved: with the key read by the rule's sum (mem_18, about 13 cent off) the small
+        # corrections moved a right key away (step8p4 on the rig: 0.73 -> 0.63 from the 1st play to the 2nd)
+        return c if abs(c) >= KEY_PRACTICE_MIN else 0.0
 
     def _prefetch(self, all_now=False):
         """A piece of the reads ahead (all that is left with ``all_now``)."""
