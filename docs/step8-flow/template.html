@@ -85,10 +85,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(-
 
 <g class="el st" data-m="play"><rect x="40" y="340" width="150" height="56" rx="8"/><text class="t" x="115" y="362" text-anchor="middle">演奏の記録</text><text class="s" x="115" y="382" text-anchor="middle">今回を書く/前回を読む</text></g>
 <g class="el nn jump" data-m="play" data-part="act"><rect x="250" y="340" width="170" height="56" rx="8"/><text class="t" x="335" y="362" text-anchor="middle">演奏 NN (GRU 64)</text><text class="s" x="335" y="382" text-anchor="middle">楽譜・自分の音・記録</text></g>
-<g class="el nn jump" data-m="play" data-part="valve"><rect x="480" y="340" width="160" height="56" rx="8"/><text class="t" x="560" y="362" text-anchor="middle">弁 NN (GRU 32)</text><text class="s" x="560" y="382" text-anchor="middle">息を切る</text></g>
+<g class="el nn jump" data-m="play" data-part="valve"><rect x="480" y="340" width="160" height="56" rx="8"/><text class="t" x="560" y="362" text-anchor="middle">タンギング NN</text><text class="s" x="560" y="382" text-anchor="middle">GRU 32・息を切る</text></g>
 
 <g class="el io" data-m="play"><rect x="250" y="450" width="170" height="44" rx="8"/><text class="t" x="335" y="477" text-anchor="middle">モーター PWM</text></g>
-<g class="el io" data-m="play"><rect x="480" y="450" width="160" height="44" rx="8"/><text class="t" x="560" y="477" text-anchor="middle">弁サーボ</text></g>
+<g class="el io" data-m="play"><rect x="480" y="450" width="160" height="44" rx="8"/><text class="t" x="560" y="477" text-anchor="middle">タンギングサーボ</text></g>
 
 <g fill="none" stroke="var(--strong)" stroke-width="1.5">
 <line class="el" data-m="estop" x1="105" y1="76" x2="105" y2="118" stroke="var(--stop)" marker-end="url(#ar)"/>
@@ -117,7 +117,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(-
 <line x1="390" y1="530" x2="420" y2="530" stroke="var(--play)" stroke-dasharray="6 4"/><text x="426" y="534" fill="var(--muted)">笛の音がマイクへ</text>
 </g>
 </svg>
-<p class="muted" style="font-size:13px;margin:6px 0 0">省いたもの: 耳 → 弁 NN の経路、演奏前の準備(ファンの立ち上がり 3 秒・原点合わせ 1.3 秒、この間に曲全体を先読みして調を決める)、指揮役のファン出力。</p>
+<p class="muted" style="font-size:13px;margin:6px 0 0">省いたもの: 耳 → タンギング NN の経路、演奏前の準備(ファンの立ち上がり 3 秒・原点合わせ 1.3 秒、この間に曲全体を先読みして調を決める)、指揮役のファン出力。</p>
 </div>
 
 <div class="card">
@@ -135,7 +135,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(-
 <tr><td>記憶の書き込み(<code>write/</code> encoder・gate)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="yes">W・要約に足し込む</td><td data-m="play" class="no">—</td><td data-m="estop" class="no">—</td></tr>
 <tr><td>記憶の読み出し(<code>read/</code> decoder)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">楽譜 10 点先まで・終わりの手がかり</td><td data-m="estop" class="no">—</td></tr>
 <tr><td>演奏 NN(<code>act/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">準備のあと PWM</td><td data-m="estop" class="no">—</td></tr>
-<tr><td>弁 NN(<code>valve/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">準備のあと 弁</td><td data-m="estop" class="no">—</td></tr>
+<tr><td>タンギング NN(<code>valve/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">準備のあと タンギング</td><td data-m="estop" class="no">—</td></tr>
 <tr><td>終わり判定 NN(<code>end/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">終わったら待機へ</td><td data-m="estop" class="no">—</td></tr>
 </table>
 <p class="muted" style="font-size:13px">実機のランタイム(<code>flute_rl/yamabiko/step8.py</code>)は使わない部品を呼ばない。1 枚の ONNX は全部を毎回計算し、<code>switch/</code> の <code>Where</code> でモードに合う結果だけを採る(図で薄い部分は、計算はされるが結果を捨てる)。</p>
@@ -143,10 +143,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(-
 <h2>記憶の 4 つの置き場所</h2>
 <table>
 <tr><th>置き場所</th><th>中身・大きさ</th><th>書く/読む</th><th>消えるとき</th><th>たとえ</th></tr>
-<tr><td>NN の重み</td><td>耳・記憶・演奏・弁・指揮役・終わり判定の重み</td><td>学習のときだけ書く</td><td>学び直すまで変わらない</td><td>身についた技能</td></tr>
+<tr><td>NN の重み</td><td>耳・記憶・演奏・タンギング・指揮役・終わり判定の重み</td><td>学習のときだけ書く</td><td>学び直すまで変わらない</td><td>身についた技能</td></tr>
 <tr><td>記憶 W + 要約</td><td>W 129 × 8192(約 4 MB)、要約(声のある所の平均コード 32、高さの両端、ヒストグラム 96)、長さ n</td><td>聞く: 10 ms ごとに v·k<sub>n</sub><sup>T</sup> を足す。演奏: 時刻 t の札 k<sub>t</sub> を掛けて引く</td><td>次に「聞く」を始めたとき 0 に</td><td>覚えた曲</td></tr>
 <tr><td>演奏の記録</td><td>時刻ごとの「楽譜とのずれ」「聞けたか」「PWM」の配列 3 本(NN の外)</td><td>演奏中に今回分を書き、t + 0〜30 の 7 時刻で前回分を読む</td><td>「もう一度」で今回分が前回分になる。新しい曲で 0 に</td><td>さっきの反省</td></tr>
-<tr><td>GRU の状態 h</td><td>演奏 NN 64 個、弁 NN 32 個</td><td>10 ms ごとに更新ゲートで混ぜて上書き</td><td>演奏の始めに毎回 0</td><td>作業記憶</td></tr>
+<tr><td>GRU の状態 h</td><td>演奏 NN 64 個、タンギング NN 32 個</td><td>10 ms ごとに更新ゲートで混ぜて上書き</td><td>演奏の始めに毎回 0</td><td>作業記憶</td></tr>
 </table>
 
 <h2>記憶がいつ消えるか</h2>
@@ -161,7 +161,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(-
 
 <h2>1 枚の ONNX で簡単にしたところ</h2>
 <ul class="muted" style="font-size:14px">
-<li>部品(耳・記憶の 3 つの MLP・演奏・弁・指揮役・終わり判定)は <code>scripts/export_step_models_onnx.py</code> で実機の NumPy 版と一致を確かめた同じグラフ。つなぎは <code>scripts/export_step8_view_onnx.py</code> が見るために書いたもの</li>
+<li>部品(耳・記憶の 3 つの MLP・演奏・タンギング・指揮役・終わり判定)は <code>scripts/export_step_models_onnx.py</code> で実機の NumPy 版と一致を確かめた同じグラフ。つなぎは <code>scripts/export_step8_view_onnx.py</code> が見るために書いたもの</li>
 <li>耳の音程は全ビンの softmax で求めている(実機は最良ビンの前後 5 つ)</li>
 <li>調(<code>song_key</code>)、休符で前の音を保つこと、前回の記録(<code>prev_record</code>)、終わり判定の 2 つの追加入力は、NN の外の式や表として入力にした</li>
 <li>記憶の高さの両端とヒストグラム(<code>hi_lo_hist</code>)は素通し(gate の最後の出力からの累計の式は描いていない)</li>
@@ -173,7 +173,7 @@ const MAP = /*MODE_MAP*/{};
 const info = {
  idle:{cap:"待機: 指揮役だけが動く。仮想ボタンのパルスで「聞く」へ。",mic:"(使わない)",mode:"待機",mem:"前の曲を持ったまま"},
  listen:{cap:"聞く: マイクは人の口笛。耳のコードを encoder と gate で記憶 W と要約に書き込む(青の経路)。次のパルスで「演奏」へ。",mic:"人の口笛",mode:"聞く",mem:"10 ms ごとに書き込む"},
- play:{cap:"演奏: マイクはロボット自身の笛。楽譜は decoder で W から読み、聞いた自分の音・前回の記録と合わせて演奏 NN と弁 NN が動かす(橙の経路)。終わり判定が待機へ戻す。",mic:"ロボット自身の笛",mode:"演奏",mem:"楽譜を読み出す"},
+ play:{cap:"演奏: マイクはロボット自身の笛。楽譜は decoder で W から読み、聞いた自分の音・前回の記録と合わせて演奏 NN とタンギング NN が動かす(橙の経路)。終わり判定が待機へ戻す。",mic:"ロボット自身の笛",mode:"演奏",mem:"楽譜を読み出す"},
  estop:{cap:"非常停止: 基板のボタンは NN に入らない。サーバーがセッションごと止める(時間切れも同じ)。NN はどれも動かない。",mic:"(止まる)",mode:"止まる",mem:"そのまま"}
 };
 let mode = "listen";
