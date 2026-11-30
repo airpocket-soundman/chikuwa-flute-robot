@@ -176,7 +176,9 @@ def main():
             runs = episode(step8, frames, rig, np.random.default_rng(r), args.plays)
             outs = {}
             for label, (c, v) in (("rule", (ref_c, ref_v)), ("memory_array", (arr_c, arr_v))):
-                runtime = WithValve(runtime_for(dict(np.load(base["runtime_path"]))), dict(np.load(base["valve_runtime_path"])))
+                runtime = runtime_for(dict(np.load(base["runtime_path"])))
+                if base.get("valve_runtime_path"):                 # classic / classic_ear*: its own valve
+                    runtime = WithValve(runtime, dict(np.load(base["valve_runtime_path"])))
                 rig2 = rigs_around(constants, twin, args.rigs, seed=seed)[r]
                 outs[label] = [hits(play(runtime, rig2, c, v, keep_song_memory=k > 0)["emitted"], ref_c, keep)
                                for k in range(args.plays)]

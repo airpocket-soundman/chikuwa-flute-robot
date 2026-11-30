@@ -273,6 +273,19 @@ python scripts/yamabiko_step8_sim.py --step step8p6 --songs 4 --rigs 1 $H --play
 python scripts/yamabiko_step8_sim.py --step step8p6 --songs 8 --rigs 1 --plays 2 --seconds 40 58 --seed 43
 ```
 
+### 古典的なアルゴリズムとの比較（2026-11-30）
+
+同じ口笛・同じ設定で、相手を classic_ear2（規則で書き起こした楽譜を PID 制御で吹く。`--baseline classic_ear2`、
+弁の NN を持たない相手は自分の弁で吹くようにした）にした。表の「規則」の列がこの相手（step7c が吹く上の表とは別）。
+
+| ±25 cent | 4〜12 秒 1 回目 / 2 回目 | 20〜29 秒 | 40〜58 秒 1 回目 / 2 回目 |
+|---|---|---|---|
+| **step8p6** | **0.59 / 0.60** | **0.68** | **0.68 / 0.68** |
+| classic_ear2 | 0.55 / 0.64 | 0.61 | 0.71 / 0.74 |
+
+1 回目では、短い曲と 20〜29 秒で step8p6 が上、長い曲で classic_ear2 が少し上。classic_ear2 は 2 回目に上がる（曲の記憶で先回りする）。
+結果は `runs/cmp_classic/`。
+
 不具合: 演奏が曲の終わりを越えると（終わりの NN が遅れたとき）、演奏NNの練習の記録に書き込むところで止まっていた
 （58 秒の曲で IndexError。`residual_numpy` で曲の後ろは記録しないようにした）。実機でも長い曲で起こりえた。
 
