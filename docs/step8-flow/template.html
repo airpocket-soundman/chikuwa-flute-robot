@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>step8 の流れと記憶</title>
+<style>
+:root{--bg:#fbfaf7;--card:#ffffff;--text:#2c2c2a;--muted:#5f5e5a;--line:#d3d1c7;--strong:#888780;
+--nn-f:#EEEDFE;--nn-s:#534AB7;--nn-t:#3C3489;--st-f:#E1F5EE;--st-s:#0F6E56;--st-t:#085041;--io-f:#F1EFE8;--io-s:#5F5E5A;--io-t:#444441;
+--ex-f:#FAECE7;--ex-s:#993C1D;--ex-t:#712B13;--listen:#185FA5;--play:#C4502A;--stop:#A32D2D;--chip:#f1efe8}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1f1f1d;--card:#2a2a28;--text:#ecebe6;--muted:#b4b2a9;--line:#444441;--strong:#888780;
+--nn-f:#3C3489;--nn-s:#AFA9EC;--nn-t:#EEEDFE;--st-f:#085041;--st-s:#5DCAA5;--st-t:#E1F5EE;--io-f:#444441;--io-s:#B4B2A9;--io-t:#F1EFE8;
+--ex-f:#712B13;--ex-s:#F0997B;--ex-t:#FAECE7;--listen:#85B7EB;--play:#F0997B;--stop:#F09595;--chip:#3a3a37}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;line-height:1.7}
+main{max-width:1280px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:600;margin:8px 0 4px}h2{font-size:18px;font-weight:600;margin:28px 0 8px}
+p,li{font-size:15px}.muted{color:var(--muted)}
+.bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.mb{padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font-size:14px;cursor:pointer}
+.mb.on{border-color:var(--text);font-weight:600}
+.mb[data-m=listen].on{border-color:var(--listen);color:var(--listen)}.mb[data-m=play].on{border-color:var(--play);color:var(--play)}.mb[data-m=estop].on{border-color:var(--stop);color:var(--stop)}
+#cap{font-size:14px;color:var(--muted);flex-basis:100%}
+.grid{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:16px;margin-top:12px}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.card h3{font-size:15px;font-weight:600;margin:0 0 6px}
+.el{transition:opacity .25s}.el.off{opacity:.13}
+.sch text{font-family:inherit}.sch .t{font-size:14px;font-weight:600}.sch .s{font-size:12px}
+.nn rect{fill:var(--nn-f);stroke:var(--nn-s)}.nn text{fill:var(--nn-t)}
+.st rect{fill:var(--st-f);stroke:var(--st-s)}.st text{fill:var(--st-t)}
+.io rect{fill:var(--io-f);stroke:var(--io-s)}.io text{fill:var(--io-t)}
+.ex rect{fill:var(--ex-f);stroke:var(--ex-s)}.ex text{fill:var(--ex-t)}
+.jump{cursor:pointer}.jump:hover rect{stroke-width:2}
+#view{height:78vh;overflow:auto;background:#3b3b3b;border-radius:8px;position:relative}
+#view svg{display:block}
+#nnsvg .off{opacity:.1}
+#nnsvg{--hl:#bbbbbb}#nnsvg[data-mode=listen]{--hl:#5aa9ff}#nnsvg[data-mode=play]{--hl:#ff8a5c}
+#nnsvg .nodes>g:not(.off) path{stroke:var(--hl)!important;stroke-width:3px!important}
+#nnsvg .edge-paths path:not(.off){stroke:var(--hl)!important;stroke-width:2.5px!important}
+.zoom{display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:13px;color:var(--muted)}
+.zoom button{padding:2px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text);cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-weight:600}
+td.col-on,th.col-on{background:var(--chip)}
+.yes{font-weight:600}.no{color:var(--muted)}
+.tl{display:grid;grid-template-columns:150px repeat(6,minmax(90px,1fr));gap:4px;font-size:13px;overflow-x:auto}
+.tl div{padding:6px;border-radius:6px}
+.tl .h{font-weight:600;background:var(--chip)}.tl .r{font-weight:600}
+.tl .w{background:var(--io-f);color:var(--io-t)}.tl .m{background:var(--st-f);color:var(--st-t)}
+.tl .k{background:var(--ex-f);color:var(--ex-t)}.tl .g{background:var(--nn-f);color:var(--nn-t)}.tl .z{color:var(--muted);border:1px dashed var(--line)}
+code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(--chip);padding:0 4px;border-radius:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>step8 の流れと記憶(step8p6)</h1>
+<p class="muted">10 ms ごとに 1 回、同じ形の入力(マイク 320 サンプルとボタン)で全体を呼ぶ。指揮役 NN が決めたモードが配線のスイッチになり、使う部品が変わる。左が模式図、右が Netron で描いた直列の NN(<code>models/step8p6/onnx/step8_view.onnx</code>)。模式図の部品を押すと、右の図のその部分へ移る。</p>
+
+<div class="bar">
+<button class="mb" data-m="idle">待機</button>
+<button class="mb on" data-m="listen">お手本を聞く</button>
+<button class="mb" data-m="play">演奏(フィードバック)</button>
+<button class="mb" data-m="estop">物理ボタン(非常停止)</button>
+<div id="cap"></div>
+</div>
+
+<div class="grid">
+<div class="card">
+<h3>模式図</h3>
+<svg class="sch" viewBox="0 0 680 560" width="100%" role="img" aria-label="step8 の処理の流れの模式図">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<g class="el io" data-m="estop"><rect x="40" y="20" width="130" height="56" rx="8"/><text class="t" x="105" y="42" text-anchor="middle">物理ボタン</text><text class="s" x="105" y="62" text-anchor="middle">基板の押しボタン</text></g>
+<g class="el io" data-m="idle listen"><rect x="200" y="20" width="150" height="56" rx="8"/><text class="t" x="275" y="42" text-anchor="middle">仮想ボタン (Web)</text><text class="s" x="275" y="62" text-anchor="middle">押した 10 ms だけ 1</text></g>
+<g class="el io" data-m="listen play"><rect x="470" y="20" width="170" height="56" rx="8"/><text class="t" x="555" y="42" text-anchor="middle">マイク 320 サンプル</text><text class="s" id="micsub" x="555" y="62" text-anchor="middle">人の口笛</text></g>
+
+<g class="el ex" data-m="estop"><rect x="40" y="120" width="130" height="56" rx="8"/><text class="t" x="105" y="142" text-anchor="middle">サーバー</text><text class="s" x="105" y="162" text-anchor="middle">全体を止める</text></g>
+<g class="el nn jump" data-m="idle listen play" data-part="cond"><rect x="200" y="120" width="150" height="56" rx="8"/><text class="t" x="275" y="142" text-anchor="middle">指揮役 NN</text><text class="s" x="275" y="162" text-anchor="middle">モードとファン</text></g>
+<g class="el nn jump" data-m="listen play" data-part="ear"><rect x="470" y="120" width="170" height="56" rx="8"/><text class="t" x="555" y="142" text-anchor="middle">耳 NN</text><text class="s" x="555" y="162" text-anchor="middle">音程・声・コード 128</text></g>
+
+<g class="el nn jump" data-m="play" data-part="end"><rect x="40" y="230" width="150" height="56" rx="8"/><text class="t" x="115" y="252" text-anchor="middle">終わり判定 NN</text><text class="s" x="115" y="272" text-anchor="middle">曲が終わったか</text></g>
+<g class="el st jump" data-m="idle listen play" data-part="switch"><rect x="210" y="230" width="140" height="56" rx="8"/><text class="t" x="280" y="252" text-anchor="middle">モード(状態)</text><text class="s" id="modesub" x="280" y="272" text-anchor="middle">聞く</text></g>
+<g class="el st jump" data-m="listen play" data-part="mem"><rect x="420" y="230" width="220" height="56" rx="8"/><text class="t" x="530" y="252" text-anchor="middle">記憶 W(お手本)</text><text class="s" id="memsub" x="530" y="272" text-anchor="middle">10 ms ごとに書き込む</text></g>
+
+<g class="el st" data-m="play"><rect x="40" y="340" width="150" height="56" rx="8"/><text class="t" x="115" y="362" text-anchor="middle">演奏の記録</text><text class="s" x="115" y="382" text-anchor="middle">今回を書く/前回を読む</text></g>
+<g class="el nn jump" data-m="play" data-part="act"><rect x="250" y="340" width="170" height="56" rx="8"/><text class="t" x="335" y="362" text-anchor="middle">演奏 NN (GRU 64)</text><text class="s" x="335" y="382" text-anchor="middle">楽譜・自分の音・記録</text></g>
+<g class="el nn jump" data-m="play" data-part="valve"><rect x="480" y="340" width="160" height="56" rx="8"/><text class="t" x="560" y="362" text-anchor="middle">弁 NN (GRU 32)</text><text class="s" x="560" y="382" text-anchor="middle">息を切る</text></g>
+
+<g class="el io" data-m="play"><rect x="250" y="450" width="170" height="44" rx="8"/><text class="t" x="335" y="477" text-anchor="middle">モーター PWM</text></g>
+<g class="el io" data-m="play"><rect x="480" y="450" width="160" height="44" rx="8"/><text class="t" x="560" y="477" text-anchor="middle">弁サーボ</text></g>
+
+<g fill="none" stroke="var(--strong)" stroke-width="1.5">
+<line class="el" data-m="estop" x1="105" y1="76" x2="105" y2="118" stroke="var(--stop)" marker-end="url(#ar)"/>
+<line class="el" data-m="idle listen" x1="275" y1="76" x2="275" y2="118" marker-end="url(#ar)"/>
+<line class="el" data-m="listen play" x1="555" y1="76" x2="555" y2="118" marker-end="url(#ar)"/>
+<line class="el" data-m="idle listen play" x1="280" y1="176" x2="280" y2="228" marker-end="url(#ar)"/>
+<path class="el" data-m="idle listen play" d="M350 270 L380 270 L380 165 L352 165" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+<line class="el" data-m="listen" x1="530" y1="176" x2="530" y2="228" stroke="var(--listen)" stroke-width="2.5" marker-end="url(#ar)"/>
+<path class="el" data-m="play" d="M470 158 L405 158 L405 338" stroke="var(--play)" stroke-width="2.5" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="440" y1="286" x2="440" y2="314" stroke="var(--play)" stroke-width="2.5"/>
+<path class="el" data-m="play" d="M440 314 L380 314 L380 338" stroke="var(--play)" stroke-width="2.5" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="580" y1="286" x2="580" y2="338" stroke="var(--play)" stroke-width="2.5" marker-end="url(#ar)"/>
+<path class="el" data-m="play" d="M500 286 L500 304 L115 304 L115 288" stroke="var(--play)" marker-end="url(#ar)"/>
+<path class="el" data-m="play" d="M180 230 L180 165 L198 165" stroke="var(--play)" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="420" y1="368" x2="478" y2="368" stroke="var(--play)" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="250" y1="358" x2="192" y2="358" stroke="var(--play)" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="192" y1="380" x2="248" y2="380" stroke="var(--play)" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="335" y1="396" x2="335" y2="448" stroke="var(--play)" marker-end="url(#ar)"/>
+<line class="el" data-m="play" x1="560" y1="396" x2="560" y2="448" stroke="var(--play)" marker-end="url(#ar)"/>
+<path class="el" data-m="play" d="M640 472 L662 472 L662 48 L642 48" stroke="var(--play)" stroke-dasharray="6 4" marker-end="url(#ar)"/>
+</g>
+<g font-size="12">
+<line x1="40" y1="530" x2="70" y2="530" stroke="var(--listen)" stroke-width="2.5"/><text x="76" y="534" fill="var(--muted)">聞くとき使う</text>
+<line x1="170" y1="530" x2="200" y2="530" stroke="var(--play)" stroke-width="2.5"/><text x="206" y="534" fill="var(--muted)">演奏で使う</text>
+<line x1="290" y1="530" x2="320" y2="530" stroke="var(--strong)" stroke-width="1.5"/><text x="326" y="534" fill="var(--muted)">いつも</text>
+<line x1="390" y1="530" x2="420" y2="530" stroke="var(--play)" stroke-dasharray="6 4"/><text x="426" y="534" fill="var(--muted)">笛の音がマイクへ</text>
+</g>
+</svg>
+<p class="muted" style="font-size:13px;margin:6px 0 0">省いたもの: 耳 → 弁 NN の経路、演奏前の準備(ファンの立ち上がり 3 秒・原点合わせ 1.3 秒、この間に曲全体を先読みして調を決める)、指揮役のファン出力。</p>
+</div>
+
+<div class="card">
+<h3>直列の NN(Netron)</h3>
+<div class="zoom"><button id="zout">−</button><button id="zin">+</button><button id="zfit">幅に合わせる</button><span id="zl"></span><span>ノード名の頭: ear/ write/ read/ act/ valve/ cond/ end/ switch/</span></div>
+<div id="view"><!--NETRON_SVG--></div>
+</div>
+</div>
+
+<h2>モードごとに動く部品</h2>
+<table id="mtab">
+<tr><th>部品</th><th data-m="idle">待機</th><th data-m="listen">聞く</th><th data-m="play">演奏</th><th data-m="estop">非常停止</th></tr>
+<tr><td>指揮役 NN(<code>cond/</code>)</td><td data-m="idle" class="yes">毎 10 ms</td><td data-m="listen" class="yes">毎 10 ms</td><td data-m="play" class="yes">毎 10 ms</td><td data-m="estop" class="no">止まる</td></tr>
+<tr><td>耳 NN(<code>ear/</code>)</td><td data-m="idle" class="no">使わない</td><td data-m="listen" class="yes">人の口笛 → コード</td><td data-m="play" class="yes">自分の笛 → 聞いた音程</td><td data-m="estop" class="no">止まる</td></tr>
+<tr><td>記憶の書き込み(<code>write/</code> encoder・gate)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="yes">W・要約に足し込む</td><td data-m="play" class="no">—</td><td data-m="estop" class="no">—</td></tr>
+<tr><td>記憶の読み出し(<code>read/</code> decoder)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">楽譜 10 点先まで・終わりの手がかり</td><td data-m="estop" class="no">—</td></tr>
+<tr><td>演奏 NN(<code>act/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">準備のあと PWM</td><td data-m="estop" class="no">—</td></tr>
+<tr><td>弁 NN(<code>valve/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">準備のあと 弁</td><td data-m="estop" class="no">—</td></tr>
+<tr><td>終わり判定 NN(<code>end/</code>)</td><td data-m="idle" class="no">—</td><td data-m="listen" class="no">—</td><td data-m="play" class="yes">終わったら待機へ</td><td data-m="estop" class="no">—</td></tr>
+</table>
+<p class="muted" style="font-size:13px">実機のランタイム(<code>flute_rl/yamabiko/step8.py</code>)は使わない部品を呼ばない。1 枚の ONNX は全部を毎回計算し、<code>switch/</code> の <code>Where</code> でモードに合う結果だけを採る(図で薄い部分は、計算はされるが結果を捨てる)。</p>
+
+<h2>記憶の 4 つの置き場所</h2>
+<table>
+<tr><th>置き場所</th><th>中身・大きさ</th><th>書く/読む</th><th>消えるとき</th><th>たとえ</th></tr>
+<tr><td>NN の重み</td><td>耳・記憶・演奏・弁・指揮役・終わり判定の重み</td><td>学習のときだけ書く</td><td>学び直すまで変わらない</td><td>身についた技能</td></tr>
+<tr><td>記憶 W + 要約</td><td>W 129 × 8192(約 4 MB)、要約(声のある所の平均コード 32、高さの両端、ヒストグラム 96)、長さ n</td><td>聞く: 10 ms ごとに v·k<sub>n</sub><sup>T</sup> を足す。演奏: 時刻 t の札 k<sub>t</sub> を掛けて引く</td><td>次に「聞く」を始めたとき 0 に</td><td>覚えた曲</td></tr>
+<tr><td>演奏の記録</td><td>時刻ごとの「楽譜とのずれ」「聞けたか」「PWM」の配列 3 本(NN の外)</td><td>演奏中に今回分を書き、t + 0〜30 の 7 時刻で前回分を読む</td><td>「もう一度」で今回分が前回分になる。新しい曲で 0 に</td><td>さっきの反省</td></tr>
+<tr><td>GRU の状態 h</td><td>演奏 NN 64 個、弁 NN 32 個</td><td>10 ms ごとに更新ゲートで混ぜて上書き</td><td>演奏の始めに毎回 0</td><td>作業記憶</td></tr>
+</table>
+
+<h2>記憶がいつ消えるか</h2>
+<div class="tl">
+<div class="h"></div><div class="h">曲 A を聞く</div><div class="h">演奏 1 回目</div><div class="h">もう一度(2 回目)</div><div class="h">もう一度(3 回目)</div><div class="h">曲 B を聞く</div><div class="h">演奏 1 回目</div>
+<div class="r">重み</div><div class="w" style="grid-column:span 6">学習後ずっと同じ(練習しても変わらない)</div>
+<div class="r">記憶 W</div><div class="m">0 から曲 A を書く</div><div class="m" style="grid-column:span 3">曲 A を読むだけ</div><div class="m">0 から曲 B を書く</div><div class="m">曲 B を読む</div>
+<div class="r">演奏の記録</div><div class="z">—</div><div class="k">前回なし/1 回目を書く</div><div class="k">1 回目を読む/2 回目を書く</div><div class="k">2 回目を読む/3 回目を書く</div><div class="z">消える</div><div class="k">前回なし/書く</div>
+<div class="r">GRU の状態</div><div class="z">—</div><div class="g">0 から</div><div class="g">0 から</div><div class="g">0 から</div><div class="z">—</div><div class="g">0 から</div>
+</div>
+<p class="muted" style="font-size:13px">練習で良くなるのは、同じお手本を続けて吹く間だけ(記録が時刻で引く表なので、曲が変わると使えない)。</p>
+
+<h2>1 枚の ONNX で簡単にしたところ</h2>
+<ul class="muted" style="font-size:14px">
+<li>部品(耳・記憶の 3 つの MLP・演奏・弁・指揮役・終わり判定)は <code>scripts/export_step_models_onnx.py</code> で実機の NumPy 版と一致を確かめた同じグラフ。つなぎは <code>scripts/export_step8_view_onnx.py</code> が見るために書いたもの</li>
+<li>耳の音程は全ビンの softmax で求めている(実機は最良ビンの前後 5 つ)</li>
+<li>調(<code>song_key</code>)、休符で前の音を保つこと、前回の記録(<code>prev_record</code>)、終わり判定の 2 つの追加入力は、NN の外の式や表として入力にした</li>
+<li>記憶の高さの両端とヒストグラム(<code>hi_lo_hist</code>)は素通し(gate の最後の出力からの累計の式は描いていない)</li>
+</ul>
+<p class="muted" style="font-size:13px">作り直し: <code>python scripts/export_step8_view_onnx.py</code> → Netron で開いて SVG を <code>docs/step8-flow/netron_step8_view.svg</code> に保存 → <code>python scripts/make_step8_flow_page.py</code></p>
+</main>
+<script>
+const MAP = /*MODE_MAP*/{};
+const info = {
+ idle:{cap:"待機: 指揮役だけが動く。仮想ボタンのパルスで「聞く」へ。",mic:"(使わない)",mode:"待機",mem:"前の曲を持ったまま"},
+ listen:{cap:"聞く: マイクは人の口笛。耳のコードを encoder と gate で記憶 W と要約に書き込む(青の経路)。次のパルスで「演奏」へ。",mic:"人の口笛",mode:"聞く",mem:"10 ms ごとに書き込む"},
+ play:{cap:"演奏: マイクはロボット自身の笛。楽譜は decoder で W から読み、聞いた自分の音・前回の記録と合わせて演奏 NN と弁 NN が動かす(橙の経路)。終わり判定が待機へ戻す。",mic:"ロボット自身の笛",mode:"演奏",mem:"楽譜を読み出す"},
+ estop:{cap:"非常停止: 基板のボタンは NN に入らない。サーバーがセッションごと止める(時間切れも同じ)。NN はどれも動かない。",mic:"(止まる)",mode:"止まる",mem:"そのまま"}
+};
+let mode = "listen";
+const svgEl = document.getElementById("nnsvg");
+const nnEls = [];
+for (const [id, modes] of Object.entries(MAP)) {
+  document.querySelectorAll(`#nnsvg [id="${CSS.escape(id)}"]`).forEach(e => nnEls.push([e, modes]));
+  if (id.startsWith("edge-"))
+    document.querySelectorAll(`#nnsvg [id="${CSS.escape("edge-label-" + id)}"]`).forEach(e => nnEls.push([e, modes]));
+}
+document.querySelectorAll("#nnsvg .nodes > g:not([id])").forEach(g => {   // graph outputs: no id, named by their text
+  const t = g.querySelector("text"), modes = t && MAP["output-name-" + t.textContent.trim()];
+  if (modes) nnEls.push([g, modes]);
+});
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll(".mb").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+  document.querySelectorAll(".sch .el").forEach(e => e.classList.toggle("off", !e.dataset.m.split(" ").includes(m)));
+  nnEls.forEach(([e, modes]) => e.classList.toggle("off", !modes.includes(m)));
+  svgEl.dataset.mode = m;
+  document.querySelectorAll("#mtab [data-m]").forEach(c => c.classList.toggle("col-on", c.dataset.m === m));
+  const i = info[m];
+  document.getElementById("cap").textContent = i.cap;
+  document.getElementById("micsub").textContent = i.mic;
+  document.getElementById("modesub").textContent = i.mode;
+  document.getElementById("memsub").textContent = i.mem;
+  try { localStorage.setItem("step8flow-mode", m); } catch (e) {}
+}
+document.querySelectorAll(".mb").forEach(b => b.addEventListener("click", () => setMode(b.dataset.m)));
+const view = document.getElementById("view");
+const vb = svgEl.viewBox.baseVal;
+let z = 1;
+function zoom(nz, cx, cy) {
+  const fx = (view.scrollLeft + (cx ?? view.clientWidth / 2)) / (vb.width * z);
+  const fy = (view.scrollTop + (cy ?? view.clientHeight / 2)) / (vb.height * z);
+  z = Math.min(2, Math.max(0.05, nz));
+  svgEl.style.width = vb.width * z + "px"; svgEl.style.height = vb.height * z + "px";
+  view.scrollLeft = fx * vb.width * z - (cx ?? view.clientWidth / 2);
+  view.scrollTop = fy * vb.height * z - (cy ?? view.clientHeight / 2);
+  document.getElementById("zl").textContent = Math.round(z * 100) + "%";
+}
+const fit = () => zoom(view.clientWidth / vb.width);
+document.getElementById("zin").onclick = () => zoom(z * 1.25);
+document.getElementById("zout").onclick = () => zoom(z / 1.25);
+document.getElementById("zfit").onclick = fit;
+function jump(part) {
+  if (part === "mem") part = mode === "play" ? "read" : "write";
+  const nodes = [...svgEl.querySelectorAll(`[id^="node-name-${part}/"]`)];
+  if (!nodes.length) return;
+  if (z < 0.35) zoom(0.5);
+  const v = view.getBoundingClientRect();
+  const left = Math.min(...nodes.map(n => n.getBoundingClientRect().left)) - v.left + view.scrollLeft;
+  const top = Math.min(...nodes.map(n => n.getBoundingClientRect().top)) - v.top + view.scrollTop;
+  view.scrollTo({left: left - 40, top: top - 40, behavior: "smooth"});
+}
+document.querySelectorAll(".jump").forEach(g => g.addEventListener("click", () => jump(g.dataset.part)));
+let saved = null; try { saved = localStorage.getItem("step8flow-mode"); } catch (e) {}
+setMode(info[saved] ? saved : "listen");
+fit();
+</script>
+</body>
+</html>

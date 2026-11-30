@@ -8,12 +8,17 @@ runs, then checked with onnxruntime against the NumPy runtimes on random inputs.
 * ear_*.onnx:      samples (1, 320) -> pitch_logits (1, 96), voiced_logit (1,)
 * nn_*.onnx:       features (1, F), h (1, H) -> pwm (1, 1), h_next (1, H)      (one 10 ms step)
 * valve_*.onnx:    features (1, F), h (1, H) -> open_prob (1, 1), h_next (1, H)
+* mem_*.onnx:      the score memory's three MLPs side by side: encoder (ear code -> value written into W),
+                   gate (ear code -> song summary and write weight), decoder (W read at an instant + summary ->
+                   cents, voice)
+* *_heads.onnx:    step8's conductor (buttons, end, mode -> idle / listen / play, fan) and end network
 
 The recurrent networks are one GRUCell step: the hidden state goes out and comes back in on the next 10 ms.
 """
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -139,6 +144,40 @@ def gru_graph(a, prefix, head, out_act, out_name, name, doc):
                   inits, name, doc)
 
 
+def mlp_graph(branches, name, doc):
+    """Several MLPs side by side in one graph.  branches: (input name, [(w, b), ...], output name, last activation)."""
+    nodes, inits, ins, outs = [], [], [], []
+    for inp, layers, out, last in branches:
+        x = inp
+        ins.append(helper.make_tensor_value_info(inp, TensorProto.FLOAT, [1, layers[0][0].shape[1]]))
+        for i, (w, b) in enumerate(layers):
+            inits += [_init(f"{out}{i}.weight", w), _init(f"{out}{i}.bias", b)]
+            y = out if (i == len(layers) - 1 and last is None) else f"{out}{i}_out"
+            nodes.append(helper.make_node("Gemm", [x, f"{out}{i}.weight", f"{out}{i}.bias"], [y], transB=1, name=f"{out}_fc{i + 1}"))
+            x = y
+            if i < len(layers) - 1:
+                nodes.append(helper.make_node("Relu", [x], [f"{x}_relu"], name=f"{out}_relu{i + 1}"))
+                x = f"{x}_relu"
+        if last is not None:
+            nodes.append(helper.make_node(last, [x], [out], name=out))
+        outs.append(helper.make_tensor_value_info(out, TensorProto.FLOAT, [1, layers[-1][0].shape[0]]))
+    return _model(nodes, ins, outs, inits, name, doc)
+
+
+def mlp_reference(layers, x):
+    for i, (w, b) in enumerate(layers):
+        x = w @ x + b
+        if i < len(layers) - 1:
+            x = np.maximum(x, 0)
+    return x
+
+
+def layers_of(a, prefix):
+    names = sorted({k[:-2] for k in a if re.fullmatch(re.escape(prefix) + r"\d+\.w", k)},
+                   key=lambda k: int(k[len(prefix):]))
+    return [(a[n + ".w"], a[n + ".b"]) for n in names]
+
+
 def gru_reference(a, prefix, head, out_act, x, h):
     sig = lambda v: 1 / (1 + np.exp(-v))  # noqa: E731
     x = np.tanh(a[f"{prefix}.inp.w"] @ x + a[f"{prefix}.inp.b"])
@@ -165,9 +204,9 @@ def main():
     import onnxruntime as ort
     rng = np.random.default_rng(0)
 
-    for path in sorted(args.step_dir.glob("*_runtime.npz")):
+    for path in sorted([*args.step_dir.glob("*_runtime.npz"), *args.step_dir.glob("*_heads.npz")]):
         a = {k: np.asarray(v) for k, v in np.load(path).items()}
-        stem = path.name[:-len("_runtime.npz")]
+        stem = path.name[:-len("_runtime.npz")] if path.name.endswith("_runtime.npz") else path.stem
         if any(k.startswith("ear.") for k in a):
             model = ear_graph(a, stem)
             x = rng.normal(0, .1, (1, FRAME)).astype(np.float32)
@@ -177,9 +216,13 @@ def main():
         elif "nn.cell.w_hh" in a or "valve.cell.w_hh" in a:
             if "nn.cell.w_hh" in a:
                 prefix, head, act, oname = "nn", [("nn.head.0", "silu"), ("nn.head.2", None)], "Tanh", "pwm"
+                free = bool(a.get("nn.inputs", [0, 0])[1])
                 doc = ("Actuator: one 10 ms step. features = target window (10, normalised cents), voice window (10), "
-                       "heard, heard valid, target-heard gap, previous pwm, twin position, twin velocity, voice now"
+                       "heard, heard valid, target-heard gap, previous pwm"
+                       + ("" if free else ", twin position, twin velocity") + ", voice now"
                        + (", target position, heard position" if a["nn.inp.w"].shape[1] == 29 else "")
+                       + (", the previous play's record (error, heard valid, pwm at 7 instants ahead; whether "
+                          "there was one)" if int(a.get("nn.prev_play", 0)) else "")
                        + "; h = GRU state. -> pwm in [-1, 1], next state.")
             else:
                 prefix, head, act, oname = "valve", [("valve.out", None)], "Sigmoid", "open_prob"
@@ -192,6 +235,30 @@ def main():
             got = ort.InferenceSession(model.SerializeToString()).run(None, {"features": x, "h": h})
             ref = gru_reference(a, prefix, head, act, x[0], h[0])
             err = max(np.abs(got[0][0] - ref[0]).max(), np.abs(got[1][0] - ref[1]).max())
+        elif "mem.enc0.w" in a:
+            branches = [("ear_code", layers_of(a, "mem.enc"), "value", None),
+                        ("ear_code_g", layers_of(a, "mem.gen"), "summary_and_gate", None),
+                        ("read_and_summary", layers_of(a, "mem.dec"), "cents_voice", None)]
+            model = mlp_graph(branches, stem,
+                              "Score memory. Listening, every 10 ms: the encoder writes value (x) position code into W "
+                              "(V+1 x 2K), the gate adds to the song summary. Playing: W read at an instant "
+                              "(position code . W) and the summary -> the decoder -> cents (scaled) and voice logit.")
+            feeds = {n: rng.normal(0, 1, (1, l[0][0].shape[1])).astype(np.float32) for n, l, _, _ in branches}
+            got = ort.InferenceSession(model.SerializeToString()).run(None, feeds)
+            err = max(np.abs(g[0] - mlp_reference(l, feeds[n][0])).max() for g, (n, l, _, _) in zip(got, branches))
+        elif "s8.cond.0.w" in a:
+            branches = [("conductor_in", layers_of(a, "s8.cond."), "mode_and_fan", None),
+                        ("end_in", layers_of(a, "s8.end."), "finished", "Sigmoid")]
+            model = mlp_graph(branches, stem,
+                              "step8 heads. Conductor: button, double press, end, song held, mode before (3) -> "
+                              "idle / listen / play logits and the fan logit. End: voice probability and written "
+                              "mass at 11 instants around the play head, distance to the end of the listening, the "
+                              "highest voice after -> probability the song has finished.")
+            feeds = {n: rng.normal(0, 1, (1, l[0][0].shape[1])).astype(np.float32) for n, l, _, _ in branches}
+            got = ort.InferenceSession(model.SerializeToString()).run(None, feeds)
+            ref_end = 1 / (1 + np.exp(-mlp_reference(branches[1][1], feeds["end_in"][0])))
+            err = max(np.abs(got[0][0] - mlp_reference(branches[0][1], feeds["conductor_in"][0])).max(),
+                      np.abs(got[1][0] - ref_end).max())
         else:
             continue
         dst = out / f"{stem}.onnx"

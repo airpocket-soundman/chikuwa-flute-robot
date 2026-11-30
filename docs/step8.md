@@ -4,6 +4,10 @@
 step5〜7 で学習した NN をつなぎ、**10 ms ごとに 1 回呼ぶだけで、ボタンから演奏の終わりまでこなす** 実行部にした。
 [flute_rl/yamabiko/step8.py](../flute_rl/yamabiko/step8.py)、[models/step8/](../models/step8/)。
 
+**処理の流れと記憶の置き場所**（モードごとにどの NN が動くか、模式図と Netron の直列の図）: [step8-flow.html](step8-flow.html)
+（静止画: [待機](step8-flow/nn_idle.png)・[聞く](step8-flow/nn_listen.png)・[演奏](step8-flow/nn_play.png)、
+step8p6 の部品ごとの Netron 図: [step8p6-netron/](step8p6-netron/)）。
+
 ```python
 out = Step8.from_profile(profile).tick(frame, button)   # frame: マイクの最新 320 サンプル、button: 0/1
 # -> {"mode": idle/listen/play, "pwm", "valve", "fan", "end"}
