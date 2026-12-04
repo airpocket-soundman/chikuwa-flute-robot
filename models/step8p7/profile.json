@@ -1,0 +1,17 @@
+{
+  "name": "step8p7",
+  "title": "step8p7: step8p6 を 20 ms ごとに動くネットワークで学び直し（記憶の周波数 2048 個）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_ilc_01_runtime.npz",
+  "valve_runtime": "valve_t20_free_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [1560, 1820],
+  "whistle": {"max_gap_steps": 2},
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02_runtime.npz",
+  "heads": "heads_t20.npz"
+}

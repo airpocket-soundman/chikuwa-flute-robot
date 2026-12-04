@@ -28,8 +28,8 @@ For the simulator, ``tick(..., heard=(cents, valid))`` replaces the ear's hearin
 gives the pitch, not the sound, as scripts/yamabiko_compare_sim.py).
 
 ``tick`` is still called every 10 ms.  Networks of a longer step (``nn.tick`` 2 in the actuator's file, a memory
-of ``mem.step_s`` 0.02: every 20 ms) run on every second call; the call between gives the same PWM and air, and
-a press on it is kept for the next.  The step counts below are in 10 ms steps and are turned into the networks'
+of ``mem.step_s`` 0.02: every 20 ms) run on every second call; the call between gives the same PWM and air.  A
+press runs them at once (the next run is a step on from it).  The step counts below are in 10 ms steps and are turned into the networks'
 steps (the same stretches of time).
 """
 from __future__ import annotations
@@ -186,7 +186,7 @@ class Step8:
         self.plays = 0              # plays of the song held (1 = the first)
         self.key_adjust = 0.0       # key practice: cents the key has been moved by, for the song held
         self.tau = 0
-        self._calls, self._press, self._last = 0, (0, 0), None     # networks of a longer step: the call between
+        self._calls, self._last = 0, None              # networks of a longer step: the call between
 
     # ----- the two new small networks ----------------------------------------------------------------
     def conductor(self, button, double=0):
@@ -215,12 +215,10 @@ class Step8:
     # ----- every 10 ms -----------------------------------------------------------------------------------
     def tick(self, frame, button=0, shift: float = 0.0, heard=None, double=0):
         if self.k > 1:                                 # networks of a longer step: every k-th call runs them
-            self._press = (self._press[0] or button, self._press[1] or double)
             self._calls += 1
-            if self._calls % self.k != 1 and self._last is not None:
+            if not (button or double) and self._calls % self.k != 1 and self._last is not None:
                 return dict(self._last)
-            button, double = self._press
-            self._press = (0, 0)
+            self._calls = 1                            # a press runs them at once; the next run k calls on
             out = self._tick(frame, button, shift, heard, double)
             self._last = {k: v for k, v in out.items() if k not in ("heard", "target", "t")}
             return out

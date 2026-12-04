@@ -1,0 +1,109 @@
+{
+  "config": {
+    "ear": "runs/ear/ear_08.pt",
+    "out": "runs/tick20/mem_t20_02",
+    "songs": 2000,
+    "steps": 15000,
+    "batch": 16,
+    "lr": 0.0002,
+    "keys": 256,
+    "max_hz": 12.0,
+    "demo": null,
+    "play": null,
+    "actuator": "models/step4/nn_f80_t4_s06.pt",
+    "real": [
+      "runs/real/whistle_data",
+      "runs/real/whistle"
+    ],
+    "real_holdout": [
+      "20261124_111404",
+      "20261124_111830",
+      "20261125_115203",
+      "20261126_103658",
+      "20261126_104537",
+      "20261126_105453"
+    ],
+    "real_share": 0.4,
+    "extra": [
+      "runs/archive/mlend_whistles"
+    ],
+    "extra_share": 0.25,
+    "extra_crops": 2,
+    "value": 64,
+    "beta": 0.25,
+    "key_aux": 0.0,
+    "extremes": false,
+    "hist_bins": 0,
+    "key_head": false,
+    "hist_fixed": false,
+    "key_loss": 1.0,
+    "transpose": 0,
+    "init": "runs/tick20/mem_t20_01.pt",
+    "rule_key": 3.0,
+    "max_seconds": 60.0,
+    "voice_weight": 1.0,
+    "key_pct": 0.8,
+    "tick": null,
+    "trim_keys": null,
+    "seed": 31,
+    "device": "cuda"
+  },
+  "by_length": {
+    "5s": {
+      "mae_cents": 7.447161674499512,
+      "within_25c": 0.9496902849427487,
+      "mae_after_offset": 5.623804092407227,
+      "voice_agree": 0.980625,
+      "songs": 32
+    },
+    "10s": {
+      "mae_cents": 8.338138580322266,
+      "within_25c": 0.9446474405105795,
+      "mae_after_offset": 5.505704879760742,
+      "voice_agree": 0.982,
+      "songs": 32
+    },
+    "20s": {
+      "mae_cents": 12.201197624206543,
+      "within_25c": 0.9064909241270027,
+      "mae_after_offset": 6.852242469787598,
+      "voice_agree": 0.9794375,
+      "songs": 32
+    },
+    "30s": {
+      "mae_cents": 9.6087646484375,
+      "within_25c": 0.9024219380138091,
+      "mae_after_offset": 7.535411834716797,
+      "voice_agree": 0.9813541666666666,
+      "songs": 32
+    },
+    "45s": {
+      "mae_cents": 16.60678482055664,
+      "within_25c": 0.8107684639390969,
+      "mae_after_offset": 11.242815017700195,
+      "voice_agree": 0.9799027777777778,
+      "songs": 32
+    },
+    "60s": {
+      "mae_cents": 13.989986419677734,
+      "within_25c": 0.8580998984827777,
+      "mae_after_offset": 11.988182067871094,
+      "voice_agree": 0.9778229166666667,
+      "songs": 32
+    }
+  },
+  "real_holdout": {
+    "mae_cents": 18.070846557617188,
+    "within_25c": 0.8088484954634984,
+    "mae_after_offset": 9.014737129211426,
+    "voice_agree": 0.980576135586908,
+    "songs": 48
+  },
+  "extra_holdout": {
+    "mae_cents": 26.849727630615234,
+    "within_25c": 0.8095592187219502,
+    "mae_after_offset": 13.850363731384277,
+    "voice_agree": 0.9560729509945916,
+    "songs": 117
+  }
+}

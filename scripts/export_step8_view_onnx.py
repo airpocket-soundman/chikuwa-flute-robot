@@ -33,11 +33,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from export_step_models_onnx import OPSET, ear_graph, gru_graph, layers_of, mlp_graph  # noqa: E402
 from flute_rl.yamabiko.ear_nn import BIN_CENTS  # noqa: E402
-from flute_rl.yamabiko.features import WINDOW  # noqa: E402
+from flute_rl.yamabiko.features import WINDOW, looks, ticks  # noqa: E402
 from flute_rl.yamabiko.profiles import load_profiles  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import CONSTANTS  # noqa: E402
 from flute_rl.yamabiko.score_memory import RAW_HALF, RAW_MID, STEP_S  # noqa: E402
-from flute_rl.yamabiko.step8 import END_LOOK, LEAD_STEPS  # noqa: E402
+from flute_rl.yamabiko.step8 import END_LOOK as END_LOOK_10MS, LEAD_STEPS as LEAD_10MS  # noqa: E402
 
 
 class G:
@@ -75,6 +75,10 @@ def build(profile):
     load = lambda p: {k: np.asarray(v) for k, v in np.load(p).items()}  # noqa: E731
     ear, mem = load(profile["ear_runtime_path"]), load(profile["memory_runtime_path"])
     act, valve, heads = load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"])
+    # one tick of the graph is the networks' step (10 ms, or 20 ms for nn.tick 2 and a memory of 20 ms steps)
+    tick = int(act["nn.tick"]) if "nn.tick" in act else 1
+    step_s = float(mem["mem.step_s"]) if "mem.step_s" in mem else STEP_S
+    WINDOW_T, END_LOOK, LEAD_STEPS = looks(WINDOW, tick), looks(END_LOOK_10MS, tick), ticks(LEAD_10MS, tick)
     consts = dict(zip(CONSTANTS, act["constants"].tolist()))
     center, scale = float(consts["feature_center"]), float(consts["feature_scale"])
     K = len(mem["mem.freqs"])
@@ -128,7 +132,7 @@ def build(profile):
                  "heard_voiced", "ear/voiced")
 
     # ----- memory, write: v (x) k_n into W, the gate's mean code into G (while listening)
-    two_pi_f = g.c("write/two_pi_f_dt", (2 * math.pi * STEP_S * mem["mem.freqs"])[None])
+    two_pi_f = g.c("write/two_pi_f_dt", (2 * math.pi * step_s * mem["mem.freqs"])[None])
     def position_code(steps, name, part):  # (N, 1) -> (N, 2K)
         ang = g.n("MatMul", [steps, two_pi_f], f"{name}_angle", f"{part}/{name}_angle")
         return g.n("Div", [g.n("Concat", [g.n("Cos", [ang], f"{name}_cos", f"{part}/{name}_cos"),
@@ -167,7 +171,7 @@ def build(profile):
         g.part(dec, f"read/{name}_dec/", {"x": X})
         return r, f"read/{name}_dec/y"
     summary_dim = GD + EXTRA
-    _, y = read(list(WINDOW), "score")
+    _, y = read(list(WINDOW_T), "score")
     raw = g.n("Add", [g.c("read/raw_mid", RAW_MID), g.n("Mul", [g.n("Slice", [y, g.c("read/c0", [0], np.int64), g.c("read/c1", [1], np.int64),
                                                                              g.c("read/ax", [1], np.int64)], "y0", "read/pitch_out"),
                                                          g.c("read/raw_half", RAW_HALF)], "y0s", "read/pitch_scale")], "raw_pitch", "read/whistle_pitch")
