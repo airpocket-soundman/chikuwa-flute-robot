@@ -27,7 +27,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from flute_rl.yamabiko.nn_performer import NNConfig, NNTwinPerformer  # noqa: E402
+from flute_rl.yamabiko.nn_performer import NNConfig, NNTwinPerformer, junk_rests  # noqa: E402
 from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import export_nn  # noqa: E402
 from flute_rl.yamabiko.residual_performer import ResidualTwinPerformer  # noqa: E402
@@ -45,6 +45,31 @@ def teacher_play(teacher, plant, rigs, twin, cents, voice, generator):
 TICK = 1      # 10 ms steps per network step (--tick)
 
 
+def next_note(cents, voice):
+    """For every step: the pitch of the next note (the note itself while it sounds, the last note after the end)."""
+    out = cents.clone()
+    nxt = torch.where(voice[:, -1], cents[:, -1], torch.full_like(cents[:, -1], float("nan")))
+    for t in range(cents.shape[1] - 1, -1, -1):
+        nxt = torch.where(voice[:, t], cents[:, t], nxt)
+        out[:, t] = nxt
+    last = torch.where(voice, cents, torch.full_like(cents, float("nan")))       # after the last note: the last note
+    for t in range(1, cents.shape[1]):
+        last[:, t] = torch.where(torch.isnan(last[:, t]), last[:, t - 1], last[:, t])
+    return torch.where(torch.isnan(out), last, out)
+
+
+def rest_cost(result, cents, voice, weight):
+    """``--rest-next``: in the rests (silent, the valve shut) the plunger should already wait at the next note."""
+    if not weight:
+        return 0.0
+    target = next_note(cents, voice)
+    rest = ~voice & torch.isfinite(target)
+    if not rest.any():
+        return 0.0
+    gap = (result["pitch_cents"] - target)[rest]
+    return weight * F.smooth_l1_loss(gap / 100, torch.zeros_like(gap), beta=.2)
+
+
 def measure(result, cents, voice):
     """(pitch error per step, mean |change of PWM| per 10 ms: a network every 20 ms counts half its change)."""
     error = result["pitch_cents"] - cents
@@ -52,10 +77,29 @@ def measure(result, cents, voice):
     return error, tv
 
 
+RAW_RESTS = False      # --raw-rests: junk in the rests
+RECALL = None          # --recall-songs: (cents, voice) of songs as the memory recalls them, at the network's tick
+RECALL_SHARE = 0.0
+
+
 def song_set(rng, batch, steps, device, config):
-    """``songs`` of ``steps`` 10 ms steps, at the network's tick (every TICK-th step)."""
+    """``songs`` of ``steps`` 10 ms steps, at the network's tick (every TICK-th step); with RAW_RESTS junk in the
+    rests (the error is only counted on the notes)."""
     cents, voice = songs(rng, batch, steps, device, config)
-    return (cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()) if TICK > 1 else (cents, voice)
+    if TICK > 1:
+        cents, voice = cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()
+    if RAW_RESTS:
+        g = torch.Generator(device).manual_seed(int(rng.integers(1 << 31)))
+        cents = junk_rests(cents, voice, g)
+    k = int(round(batch * RECALL_SHARE)) if RECALL is not None else 0
+    if k:                                            # songs as step8 reads them from the memory (real rests)
+        rc, rv = RECALL
+        rows = rng.choice(len(rc), k)
+        T = cents.shape[1]
+        take = lambda a: np.stack([np.resize(r, T) for r in a[rows]])      # noqa: E731
+        cents = torch.cat([cents[:batch - k], torch.tensor(take(rc), device=device, dtype=cents.dtype)])
+        voice = torch.cat([voice[:batch - k], torch.tensor(take(rv), device=device, dtype=voice.dtype)])
+    return cents, voice
 
 
 def valve_miss(result, voice):
@@ -147,6 +191,15 @@ def main():
     ap.add_argument("--song-steps", type=int, default=400)
     ap.add_argument("--lr", type=float, default=2e-3, help="(2e-3 with 128 rigs; it was 1e-3 with 32)")
     ap.add_argument("--eval-every", type=int, default=25)
+    ap.add_argument("--raw-rests", action="store_true",
+                    help="junk in the songs' rests (nn_performer.junk_rests): the network learns to ignore the score's "
+                         "pitch there, so step8 can give the memory's pitch in rests as it is (no rule holding the note)")
+    ap.add_argument("--rest-next", type=float, default=0.0,
+                    help="weight of the pitch in the rests against the next note's (the plunger waits there, unheard)")
+    ap.add_argument("--recall-songs", default=None,
+                    help="songs as the memory recalls them (scripts/yamabiko_recall_songs.py), mixed into the songs "
+                         "(training and evaluation) at --recall-share")
+    ap.add_argument("--recall-share", type=float, default=.5)
     ap.add_argument("--tick", type=int, default=None,
                     help="10 ms steps per network step (2: every 20 ms; default: the --init network's, else 1); "
                          "the plant stays at 10 ms, the command held for the tick")
@@ -181,14 +234,21 @@ def main():
                 upgrade.update(rig_rate=args.rig_rate)
         if args.tick:
             upgrade.update(tick=args.tick)
+        if args.raw_rests:
+            upgrade.update(raw_rests=True)
         model = NNTwinPerformer.from_checkpoint(torch.load(args.init, map_location=device, weights_only=False),
                                                 plant, device, **upgrade)
         args.imitate_steps = 0
     else:
         model = NNTwinPerformer(plant, NNConfig(positions=args.positions and not args.twin_free,
                                                 twin_free=args.twin_free, tick=args.tick or 1)).to(device)
-    global TICK
-    TICK = model.config.tick
+    global TICK, RAW_RESTS, RECALL, RECALL_SHARE
+    TICK, RAW_RESTS = model.config.tick, model.config.raw_rests
+    if args.recall_songs:
+        r = np.load(args.recall_songs)
+        if int(r["tick"]) != TICK:
+            raise SystemExit(f"{args.recall_songs} is in steps of {int(r['tick'])}, the network's of {TICK}")
+        RECALL, RECALL_SHARE = (r["cents"], r["voice"]), args.recall_share
     if TICK > 1 and args.imitate_steps:
         raise SystemExit("imitation needs a teacher at the network's tick: start from --init")
     generator = torch.Generator(device).manual_seed(args.seed)
@@ -315,7 +375,8 @@ def main():
             error, tv = measure(result, cents, voice)
             miss = valve_miss(result, voice)
             loss = loss + float(weight) * (F.smooth_l1_loss(error[voice] / 100, torch.zeros_like(error[voice]), beta=.2)
-                                           + args.smooth * tv + args.valve_weight * miss)
+                                           + args.smooth * tv + args.valve_weight * miss
+                                           + rest_cost(result, cents, voice, args.rest_next))
         if not rig_mode:
             loss = loss / float(np.sum(weights))
         if trace:

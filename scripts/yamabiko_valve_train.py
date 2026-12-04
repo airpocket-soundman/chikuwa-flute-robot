@@ -24,7 +24,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flute_rl.yamabiko.features import WINDOW  # noqa: E402
-from flute_rl.yamabiko.nn_performer import NNTwinPerformer  # noqa: E402
+from flute_rl.yamabiko.nn_performer import NNTwinPerformer, junk_rests  # noqa: E402
 from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import export_valve  # noqa: E402
 from flute_rl.yamabiko.valve_nn import ValveConfig, ValveNN, play_with_valve  # noqa: E402
@@ -71,11 +71,16 @@ def travel_target(plant, twin, cents, voice, speed_share=.8, cap=40, min_leap=15
 
 
 TICK = 1      # 10 ms steps per network step (the actuator's)
+RAW_RESTS = False      # the actuator takes the rests as recalled: junk there (nn_performer.junk_rests)
 
 
 def at_tick(cents, voice):
-    """Every TICK-th step of 10 ms songs."""
-    return (cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()) if TICK > 1 else (cents, voice)
+    """Every TICK-th step of 10 ms songs (and junk in the rests for an actuator of ``raw_rests``)."""
+    if TICK > 1:
+        cents, voice = cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()
+    if RAW_RESTS:
+        cents = junk_rests(cents, voice)
+    return cents, voice
 
 
 def whistle_songs(rng, count, steps, device):
@@ -135,8 +140,9 @@ def main():
                                                plant, device).eval()
     for p in actuator.parameters():
         p.requires_grad_(False)
-    global TICK
+    global TICK, RAW_RESTS
     TICK = actuator.config.tick                        # the valve network runs with the actuator
+    RAW_RESTS = actuator.config.raw_rests
     args.cap = max(1, -(-args.cap // TICK))
     valve = ValveNN(plant.config.normalize, ValveConfig(twin_free=args.twin_free, tick=TICK)).to(device)
     generator = torch.Generator(device).manual_seed(args.seed)

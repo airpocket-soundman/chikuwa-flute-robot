@@ -128,6 +128,26 @@ def teacher(cents: np.ndarray, config: MemoryConfig, whistle: dict | None = None
     return held.astype(np.float32), voiced
 
 
+KEY_LEVELS = (.01, .02, .03, .05, .075, .1, .15, .2, .25, .3, .4, .5, .6, .7, .75, .8, .85, .9, .925, .95, .97, .98, .99)
+
+
+def key_features(raw, voice, config):
+    """The key network's input (scripts/yamabiko_key_net_train.py): the recalled whistle pitch's quantiles at
+    KEY_LEVELS weighted by voice probability ** 4 (rests count next to nothing), relative to their median, in
+    100 cent, and the log of the voiced weight; and the median's guess of the key (the middle of the flute's
+    range minus the median), which the network's answer is added to.  (None, 0.0) when almost nothing sounded."""
+    raw, w = np.asarray(raw, np.float64), np.asarray(voice, np.float64) ** 4
+    if w.sum() < 2:
+        return None, 0.0
+    order = np.argsort(raw)
+    x, cw = raw[order], np.cumsum(w[order])
+    at = (cw - w[order] / 2) / cw[-1]                  # each instant at the middle of its weight
+    q = np.interp(KEY_LEVELS, at, x)
+    med = float(np.interp(.5, at, x))
+    guess = (config.low + config.high) / 2 - med
+    return np.r_[(q - med) / 100.0, np.log(w.sum()) / 5.0].astype(np.float32), guess
+
+
 def key_from_raw(raw, voice, config, xp=np):
     """The rule's key (``teacher_shift``'s sum) on the song as recalled: the middle of the flute's range minus the
     middle of the recalled whistle pitch's 2nd and 98th percentile, over the instants whose voice probability is
@@ -302,6 +322,7 @@ class MemoryRuntime:
         self.key = "mem.key0.w" in self.a
         self.key2_bins = int(self.a["mem.key2_bins"]) if "mem.key2_bins" in self.a else 0
         self.key_pct = float(self.a["mem.key_pct"]) if "mem.key_pct" in self.a else 0.0
+        self.keynet = "mem.keynet0.w" in self.a           # the key by a network (key_features), not the rule
         self._song_shift = None
         learned = 0 if self.fixed else self.bins
         self.G = np.zeros(self.a[self._last("gen") + ".w"].shape[0] - 1 - (self.beta is not None) - learned, np.float64)
@@ -445,7 +466,17 @@ class MemoryRuntime:
 
     def shift_from_raw(self, raw, voice):
         """key2's key from the whole song's whistle pitch and voice (the instants listened to); kept for the song."""
-        if self.key_pct:
+        if self.keynet:
+            f, guess = key_features(raw, voice, MemoryConfig(low=self.low, high=self.high))
+            if f is None:
+                shift = guess
+            elif "mem.keynet_grid" in self.a:          # a probability per key of the grid: how well each plays
+                z = self._mlp("keynet", f).astype(np.float64)
+                p = np.exp(z - z.max()); p /= p.sum()
+                shift = guess + float(p @ self.a["mem.keynet_grid"])
+            else:                                      # the key itself, relative to the guess
+                shift = guess + 100.0 * float(self._mlp("keynet", f)[0])
+        elif self.key_pct:
             shift = float(key_from_raw(np.asarray(raw, np.float64), np.asarray(voice, np.float64),
                                        MemoryConfig(low=self.low, high=self.high, key_pct=self.key_pct)))
         else:

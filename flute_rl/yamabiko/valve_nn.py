@@ -86,13 +86,15 @@ def play_with_valve(actuator, valve, plant, cents, voice, parameters, twin, gene
     queue = [torch.zeros(batch, device=device, dtype=dtype) for _ in range(delay)]
     prev = torch.zeros(batch, device=device, dtype=dtype)
     band = twin.deadband.to(dtype) if twin.deadband is not None else torch.zeros(batch, device=device, dtype=dtype)
+    # an actuator that reads the previous play's record (practice) plays its first play here: an empty record
+    song = actuator.empty_song(batch, steps, device, dtype) if actuator.config.prev_play else None
     tick = valve.config.tick
     if tick != actuator.config.tick:
         raise ValueError(f"the valve network runs every {tick} steps, the actuator every {actuator.config.tick}")
     emitted_all, air_all, sounding_all, cmd_all = [], [], [], []
     for t in range(steps):
         with torch.no_grad():
-            pwm, fast = actuator.act(actuator.features(cents, voice, t, heard, valid, pwm, estimate, twin), fast)
+            pwm, fast = actuator.act(actuator.features(cents, voice, t, heard, valid, pwm, estimate, twin, song), fast)
         p, h = valve.step(valve.features(cents, voice, t, heard, valid, pwm, estimate, prev.detach()), h)
         prev = p
         air_sum, sound_sum, emit_sum = 0.0, 0.0, 0.0

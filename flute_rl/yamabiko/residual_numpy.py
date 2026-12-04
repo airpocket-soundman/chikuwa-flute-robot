@@ -262,6 +262,7 @@ def export_nn(model, twin, row=0):
     arrays["nn.inputs"] = np.array([model.config.positions, model.config.twin_free], np.float64)
     arrays["nn.prev_play"] = np.array(int(model.config.prev_play))
     arrays["nn.tick"] = np.array(int(model.config.tick))          # 10 ms steps per network step (old files: 1)
+    arrays["nn.raw_rests"] = np.array(int(model.config.raw_rests))  # the score's rests as recalled (old files: held)
     if model.config.rig_memory:
         for index, layer in enumerate(model.rigmem.candidate):
             if hasattr(layer, "weight"):

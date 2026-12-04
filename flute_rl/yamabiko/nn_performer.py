@@ -63,6 +63,9 @@ class NNConfig:
     # the network runs every ``tick`` steps of the rig (10 ms each): 2 = every 20 ms, its command held for both
     # steps and what was heard at the end of them read back; the look-aheads cover the same time in ticks
     tick: int = 1
+    # the score's pitch in its rests is whatever the memory recalls there (no rule holding the previous note):
+    # trained on songs whose rests carry junk (``junk_rests``), the network has to ignore it itself
+    raw_rests: bool = False
 
     @property
     def window(self):
@@ -100,6 +103,18 @@ class NNConfig:
     @property
     def outputs(self) -> int:
         return 2 if self.valve else 1
+
+
+def junk_rests(cents, voice, generator=None, spread=250.0, jitter=40.0, low=-10.0, high=1200.0):
+    """``cents`` with every rest (voice off) replaced by junk like the memory's pitch there: the held pitch moved
+    by one random offset per rest (std ``spread``) and a random wobble per step (std ``jitter``), in the flute's
+    range.  The notes are kept."""
+    rest = ~voice.bool()
+    start = rest & ~torch.nn.functional.pad(rest[:, :-1], (1, 0), value=False)      # first step of every rest
+    run = torch.cumsum(start.long(), 1)                                              # which rest a step is in
+    offsets = torch.randn(cents.shape[0], cents.shape[1] + 1, device=cents.device, generator=generator) * spread
+    junk = cents + offsets.gather(1, run) + torch.randn(cents.shape, device=cents.device, generator=generator) * jitter
+    return torch.where(rest, junk.clamp(low, high), cents)
 
 
 class NNTwinPerformer(nn.Module):

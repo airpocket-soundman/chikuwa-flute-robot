@@ -79,9 +79,10 @@ class Recalled:
     memory only when first asked for.  Supports ``len`` and integer or list indexing, as the arrays it stands
     in for."""
 
-    def __init__(self, memory, listened, shift, field, adjust=0.0, lead=LEAD_STEPS, tail=TAIL_STEPS):
+    def __init__(self, memory, listened, shift, field, adjust=0.0, lead=LEAD_STEPS, tail=TAIL_STEPS, raw_rests=False):
         self.memory, self.n, self.shift, self.field = memory, listened, shift, field
         self.lead, self.tail = lead, tail
+        self.raw_rests = raw_rests                 # the actuator ignores the rests' pitch itself (nn.raw_rests)
         self.cache = memory_cache(memory)
         self.adjust = adjust                       # key practice: cents added to the memory's key (key2 memories)
 
@@ -116,7 +117,8 @@ class Recalled:
         u = int(t) - self.lead
         i = min(max(u, 0), self.n - 1)
         if self.field == "cents":
-            i = self._last_voiced(i)
+            if not self.raw_rests:
+                i = self._last_voiced(i)
             cents, p, _ = self.cache(i)
             if self.adjust and getattr(self.memory, "_rawvals", None) is not None:   # the key moved by practice
                 raw = self.memory._rawvals[0][i]
@@ -270,7 +272,8 @@ class Step8:
             self.key_adjust += self._key_correction(shift)
         if not again:
             self.player = WithValve(runtime_for(dict(self.actuator_arrays)), dict(self.valve_arrays))
-        cents = Recalled(self.memory, n, shift, "cents", self.key_adjust, self.lead, self.tail)
+        raw = bool(int(self.actuator_arrays["nn.raw_rests"])) if "nn.raw_rests" in self.actuator_arrays else False
+        cents = Recalled(self.memory, n, shift, "cents", self.key_adjust, self.lead, self.tail, raw)
         voice = Recalled(self.memory, n, shift, "voice", lead=self.lead, tail=self.tail)
         # practice: the same song again keeps the actuator's record of the play before (step7_practice reads it)
         self.player.prepare(np.zeros(len(cents)), np.zeros(len(cents), bool), keep_song_memory=again)
