@@ -1,0 +1,24 @@
+{
+  "name": "step8p8",
+  "title": "step8p8: step8p7 の調を NN で、校正のずれを楽譜に足さず演奏 NN が慣れる、全部を 1 つの ONNX グラフで",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_off_02_runtime.npz",
+  "valve_runtime": "valve_t20_off2_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02k_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "graph": "onnx/step8_run.onnx"
+}

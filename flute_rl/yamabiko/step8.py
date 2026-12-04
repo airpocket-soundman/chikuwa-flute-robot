@@ -246,6 +246,7 @@ class Step8:
             if self.mode == LISTEN:
                 if self.memory.n < self.max_listen:
                     self.memory.listen(code)
+                out["voiced"] = bool(p >= self.ear.threshold)   # the server's end of the listening on silence
             elif heard is None:
                 heard = (cents, p >= self.ear.threshold)
         if self.mode == PLAY and self.player is not None:

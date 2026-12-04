@@ -24,6 +24,7 @@ class FakeLink:
         self.t0, self.made = time.monotonic(), 0
         self.buttons = 7          # the board button's press count
         self.panel_events, self.panel_pages = [], []
+        self.fan_resends = 0      # as hw.Link counts them (the status reports it)
 
     def send(self, data):
         self.sent.append(data)

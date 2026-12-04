@@ -1,0 +1,148 @@
+{
+  "twin": "runs/real/twin_y1f80_04.json",
+  "actuator": "runs/tick20/nn_f80_t20_off_02.pt",
+  "rule": {
+    "on_target": 0.7752282023429871,
+    "glide": 0.17901696264743805,
+    "coverage": 0.973844587802887,
+    "whistle_on_target": 0.508849561214447,
+    "whistle_glide": 0.3068973124027252,
+    "whistle_coverage": 0.9525816440582275
+  },
+  "kept": {
+    "step": 25,
+    "score": 0.613734520971775,
+    "on_target": 0.7720900177955627,
+    "glide": 0.18151570856571198,
+    "coverage": 0.987176239490509,
+    "whistle_on_target": 0.5096993446350098,
+    "whistle_glide": 0.30417826771736145,
+    "whistle_coverage": 0.9656949043273926
+  },
+  "history": [
+    {
+      "step": 25,
+      "on_target": 0.7720900177955627,
+      "glide": 0.18151570856571198,
+      "coverage": 0.987176239490509,
+      "whistle_on_target": 0.5096993446350098,
+      "whistle_glide": 0.30417826771736145,
+      "whistle_coverage": 0.9656949043273926
+    },
+    {
+      "step": 50,
+      "on_target": 0.7716948986053467,
+      "glide": 0.1731339395046234,
+      "coverage": 0.9671152830123901,
+      "whistle_on_target": 0.5123379826545715,
+      "whistle_glide": 0.30586257576942444,
+      "whistle_coverage": 0.9394684433937073
+    },
+    {
+      "step": 75,
+      "on_target": 0.7731781601905823,
+      "glide": 0.17338092625141144,
+      "coverage": 0.9600051045417786,
+      "whistle_on_target": 0.5093730092048645,
+      "whistle_glide": 0.3067843019962311,
+      "whistle_coverage": 0.9056316614151001
+    },
+    {
+      "step": 100,
+      "on_target": 0.7665443420410156,
+      "glide": 0.1779717057943344,
+      "coverage": 0.9343575239181519,
+      "whistle_on_target": 0.49528563022613525,
+      "whistle_glide": 0.3250603675842285,
+      "whistle_coverage": 0.8443976044654846
+    },
+    {
+      "step": 125,
+      "on_target": 0.7479919791221619,
+      "glide": 0.1807212084531784,
+      "coverage": 0.8852209448814392,
+      "whistle_on_target": 0.4672143757343292,
+      "whistle_glide": 0.3516272306442261,
+      "whistle_coverage": 0.7695820331573486
+    },
+    {
+      "step": 150,
+      "on_target": 0.7604166865348816,
+      "glide": 0.17549395561218262,
+      "coverage": 0.9019806981086731,
+      "whistle_on_target": 0.4688973128795624,
+      "whistle_glide": 0.3526284694671631,
+      "whistle_coverage": 0.7698161602020264
+    },
+    {
+      "step": 175,
+      "on_target": 0.7456240653991699,
+      "glide": 0.18699072301387787,
+      "coverage": 0.8849669694900513,
+      "whistle_on_target": 0.45747339725494385,
+      "whistle_glide": 0.36233648657798767,
+      "whistle_coverage": 0.7488584518432617
+    },
+    {
+      "step": 200,
+      "on_target": 0.7461549639701843,
+      "glide": 0.18847642838954926,
+      "coverage": 0.8668105602264404,
+      "whistle_on_target": 0.4600386917591095,
+      "whistle_glide": 0.36135509610176086,
+      "whistle_coverage": 0.7266128063201904
+    },
+    {
+      "step": 225,
+      "on_target": 0.752416729927063,
+      "glide": 0.18324163556098938,
+      "coverage": 0.8800152540206909,
+      "whistle_on_target": 0.47031745314598083,
+      "whistle_glide": 0.35433071851730347,
+      "whistle_coverage": 0.7376185655593872
+    },
+    {
+      "step": 250,
+      "on_target": 0.7534857392311096,
+      "glide": 0.18328651785850525,
+      "coverage": 0.8833163976669312,
+      "whistle_on_target": 0.4692905843257904,
+      "whistle_glide": 0.35598456859588623,
+      "whistle_coverage": 0.7377356290817261
+    },
+    {
+      "step": 275,
+      "on_target": 0.7530882358551025,
+      "glide": 0.18258309364318848,
+      "coverage": 0.8839512467384338,
+      "whistle_on_target": 0.4667303264141083,
+      "whistle_glide": 0.35644638538360596,
+      "whistle_coverage": 0.735511064529419
+    },
+    {
+      "step": 300,
+      "on_target": 0.7522737383842468,
+      "glide": 0.18434414267539978,
+      "coverage": 0.8795073628425598,
+      "whistle_on_target": 0.46958598494529724,
+      "whistle_glide": 0.35818350315093994,
+      "whistle_coverage": 0.7352768778800964
+    }
+  ],
+  "out": "runs/tick20/valve_t20_off2",
+  "tol": 40.0,
+  "min_leap": 150.0,
+  "cap": 20,
+  "whistle_songs": 0.0,
+  "target": "travel",
+  "twin_free": true,
+  "steps": 300,
+  "batch": 128,
+  "song_steps": 400,
+  "lr": 0.002,
+  "chatter": 0.05,
+  "eval_every": 25,
+  "spread": 0.12,
+  "seed": 20261123,
+  "device": "cuda"
+}

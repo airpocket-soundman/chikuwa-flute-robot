@@ -21,12 +21,13 @@ Work per mode, each in its own ``If`` (only what the mode needs runs):
   idle      the conductor and the ear
   listen    + the write into W (and G, A, extremes, histogram)
   play      fan spin-up (``warm`` ticks): 20 instants of W read per tick into RAW / VOI; then homing (full reverse,
-            the first tick reads the key and the mass at the middle); then the actuator and valve networks on one
+            the first tick reads the key and the mass at the middle, and holds the rests at the note before unless the
+            actuator takes them as recalled, nn.raw_rests); then the actuator and valve networks on one
             read of W at the look-ahead and the end network's instants, the record written into RecC and read from RecP
 
-The same networks and the same arithmetic as the NumPy step8 (flute_rl/yamabiko/step8.py) with an actuator of
-``raw_rests`` (the rests' pitch as recalled), the practice record as a table and a key network
-(``mem.keynet*``); ``--check`` runs both on a whistle and compares them tick by tick.
+The same networks and the same arithmetic as the NumPy step8 (flute_rl/yamabiko/step8.py) with the practice record
+as a table and a key network (``mem.keynet*``); tests/test_yamabiko_step8_onnx.py runs both and compares them call
+by call.
 """
 from __future__ import annotations
 
@@ -90,8 +91,7 @@ def build(profile):
     ear, mem = load(profile["ear_runtime_path"]), load(profile["memory_runtime_path"])
     act, valve, heads = load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"])
     tick = int(act["nn.tick"]) if "nn.tick" in act else 1
-    if not int(act.get("nn.raw_rests", 0)):
-        raise SystemExit("the graph needs an actuator that takes the rests as recalled (nn.raw_rests)")
+    hold = not int(act.get("nn.raw_rests", 0))          # the rests held at the note before (step8.Recalled._last_voiced)
     if "mem.keynet0.w" not in mem or "mem.keynet_grid" in mem:
         raise SystemExit("the graph needs a memory with the key network of quantiles (mem.keynet*, no grid)")
     step_s = float(mem["mem.step_s"]) if "mem.step_s" in mem else STEP_S
@@ -333,10 +333,26 @@ def build(profile):
               "key_mid_i", "key/mid_int", to=I64)
     mref = g.n("Max", [g.n("GatherElements", [S["MAS"], mid], "key_mass_mid", "key/mass_mid", axis=1), c("key/m_eps", [[1e-6]])],
                "mass_ref_new", "key/mass_ref")
-    key_then = g.branch(saved_k, "read_key", [g.ident(key_new, "key_out"), g.ident(mref, "mref_out")])
+    raw_f = S["RAW"]
+    if hold:
+        # every instant's pitch: its own in a note, the last note's in a rest, the first note's before it.  The
+        # voiced instants' places in order (scattered at their count), read back at each instant's count
+        vb = g.n("And", [nmask, g.n("GreaterOrEqual", [S["VOI"], half], "hold_v", "hold/voiced")], "hold_vb", "hold/voiced_in")
+        vf = g.n("Cast", [vb], "hold_vf", "hold/voiced_f", to=F)
+        cnt = g.n("CumSum", [vf, "key/ax1s"], "hold_cnt", "hold/count")                                   # (1, NB)
+        pos = c("hold/pos_i", np.arange(NB)[None], np.int64)
+        slot = g.where(vb, g.n("Sub", [g.n("Cast", [cnt], "hold_cnt_i", "hold/count_int", to=I64), c("hold/one_i", [[1]], np.int64)],
+                                   "hold_slot_v", "hold/slot_voiced"),
+                       g.n("Add", [pos, c("hold/nb_i", [[NB]], np.int64)], "hold_slot_u", "hold/slot_unvoiced"), "hold_slot")
+        places = g.n("ScatterElements", [c("hold/zeros_i", np.zeros((1, 2 * NB)), np.int64), slot, pos], "hold_places", "hold/places", axis=1)
+        kk = g.n("Max", [g.n("Sub", [g.n("Cast", [cnt], "hold_cnt_i2", "hold/count_int2", to=I64), c("hold/one_i2", [[1]], np.int64)], "hold_k0", "hold/k0"),
+                        c("hold/zero_i", [[0]], np.int64)], "hold_k", "hold/k")
+        src = g.n("GatherElements", [places, kk], "hold_src", "hold/source", axis=1)
+        raw_f = g.n("GatherElements", [S["RAW"], src], "hold_raw", "hold/raw", axis=1)
+    key_then = g.branch(saved_k, "read_key", [g.ident(key_new, "key_out"), g.ident(mref, "mref_out"), g.ident(raw_f, "raw_out")])
     saved_k = g.begin()
-    key_else = g.branch(saved_k, "keep_key", [g.ident(S["key"], "key_kept"), g.ident(S["mass_ref"], "mref_kept")])
-    g.nodes.append(helper.make_node("If", [first_home], ["key_h", "mref_h"], name="switch/key", then_branch=key_then, else_branch=key_else))
+    key_else = g.branch(saved_k, "keep_key", [g.ident(S["key"], "key_kept"), g.ident(S["mass_ref"], "mref_kept"), g.ident(S["RAW"], "raw_kept")])
+    g.nodes.append(helper.make_node("If", [first_home], ["key_h", "mref_h", "RAW_h"], name="switch/key", then_branch=key_then, else_branch=key_else))
     acting_flag = flat(g.n("GreaterOrEqual", [tau0, c("act/home_end", [[float(WARM + HOMING)]])], "acting2", "act/acting2"), "acting")
 
     # --- the play itself
@@ -379,7 +395,7 @@ def build(profile):
                              f"{name}_row", f"{name}/row")                                            # (N, 1) -> (1, N) int
     is_i = gi(i_s, "act_is")
     ie_i = gi(g.n("Min", [i_e, c("act/nb1", [[float(NB - 1)]])], "act_ie_c", "act/ie_clip"), "act_ie")
-    raw = g.n("Reshape", [g.n("GatherElements", [S["RAW"], is_i], "act_raw_r", "act/raw_row", axis=1), c("act/colw", [nw, 1], np.int64)], "act_raw", "act/raw")
+    raw = g.n("Reshape", [g.n("GatherElements", ["RAW_h", is_i], "act_raw_r", "act/raw_row", axis=1), c("act/colw", [nw, 1], np.int64)], "act_raw", "act/raw")
     cents = g.n("Clip", [g.n("Add", [raw, "key_h"], "act_keyed", "act/keyed"), c("act/low", low), c("act/high", high)], "act_cents", "act/cents")
     vprob = g.n("Reshape", [g.n("GatherElements", [S["VOI"], is_i], "act_vp_r", "act/vp_row", axis=1), "act/colw"], "act_vp", "act/voice_p")
     in_song = g.n("And", [g.n("GreaterOrEqual", [u_s, c("act/z2", [[0.0]])], "act_us0", "act/u_ge0"), g.n("Less", [u_s, "n_next"], "act_usn", "act/u_lt_n")],
@@ -435,7 +451,7 @@ def build(profile):
                                            g.ident(zero, "h_tc"), g.ident(zero, "h_tv")])
     a_outs = ["x_pwm", "x_open", "x_end", "x_t", "x_ah", "x_vh", "x_pwm_s", "x_open_s", "x_cp", "x_Rc", "x_tc", "x_tv"]
     g.nodes.append(helper.make_node("If", [acting_flag], a_outs, name="switch/acting", then_branch=act_then, else_branch=home_else))
-    after_outs = [g.ident(x, f"y{i}") for i, x in enumerate(a_outs[:9])] + [g.ident(S["RAW"], "y_RAW"), g.ident(S["VOI"], "y_VOI"), g.ident(S["MAS"], "y_MAS"),
+    after_outs = [g.ident(x, f"y{i}") for i, x in enumerate(a_outs[:9])] + [g.ident("RAW_h", "y_RAW"), g.ident(S["VOI"], "y_VOI"), g.ident(S["MAS"], "y_MAS"),
                                                                            g.ident("key_h", "y_key"), g.ident("mref_h", "y_mref"),
                                                                            g.ident("x_Rc", "y_Rc"), g.ident("x_tc", "y_tc"), g.ident("x_tv", "y_tv")]
     warm_else = g.branch(saved, "after_warm", after_outs)

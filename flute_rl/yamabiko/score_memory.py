@@ -128,6 +128,27 @@ def teacher(cents: np.ndarray, config: MemoryConfig, whistle: dict | None = None
     return held.astype(np.float32), voiced
 
 
+KEYSET_MID, KEYSET_HALF, KEYSET_SCALE = -1300.0, 1300.0, 1000.0     # the set network's key and its input pitch scale
+
+
+def keyset_key(a, raw, voice):
+    """The key by the set network of scripts/yamabiko_key_set_train.py (arrays ``mem.keyset.*``): the voice-weighted
+    mean pitch m, every recalled instant's pitch relative to it through phi, pooled by the weighted mean and a soft
+    maximum, then rho: how far the key is from the one that puts m at the middle of the flute's range."""
+    raw, w = np.asarray(raw, np.float64), np.asarray(voice, np.float64)
+    mass = w.sum()
+    m = float((raw * w).sum() / max(mass, 1e-3))
+    x = ((raw - m) / KEYSET_SCALE)[:, None]
+    h = np.maximum(x @ a["mem.keyset.phi0.w"].T + a["mem.keyset.phi0.b"], 0.0)
+    h = np.maximum(h @ a["mem.keyset.phi2.w"].T + a["mem.keyset.phi2.b"], 0.0)
+    mean = (h * w[:, None]).sum(0) / max(mass, 1e-3)
+    lw = np.log(np.maximum(w, 1e-12))[:, None] + h
+    top = lw.max(0)
+    soft_max = top + np.log(np.exp(lw - top).sum(0)) - np.log(max(mass, 1e-3))
+    z = np.maximum(a["mem.keyset.rho0.w"] @ np.r_[mean, soft_max, np.log1p(mass) / 5.0] + a["mem.keyset.rho0.b"], 0.0)
+    return float(a["mem.keyset.mid"]) - m + KEYSET_HALF * float((a["mem.keyset.rho2.w"] @ z + a["mem.keyset.rho2.b"])[0])
+
+
 KEY_LEVELS = (.01, .02, .03, .05, .075, .1, .15, .2, .25, .3, .4, .5, .6, .7, .75, .8, .85, .9, .925, .95, .97, .98, .99)
 
 
@@ -323,6 +344,7 @@ class MemoryRuntime:
         self.key2_bins = int(self.a["mem.key2_bins"]) if "mem.key2_bins" in self.a else 0
         self.key_pct = float(self.a["mem.key_pct"]) if "mem.key_pct" in self.a else 0.0
         self.keynet = "mem.keynet0.w" in self.a           # the key by a network (key_features), not the rule
+        self.keyset = "mem.keyset.phi0.w" in self.a       # the key by a set network on the recalled song itself
         self._song_shift = None
         learned = 0 if self.fixed else self.bins
         self.G = np.zeros(self.a[self._last("gen") + ".w"].shape[0] - 1 - (self.beta is not None) - learned, np.float64)
@@ -466,7 +488,9 @@ class MemoryRuntime:
 
     def shift_from_raw(self, raw, voice):
         """key2's key from the whole song's whistle pitch and voice (the instants listened to); kept for the song."""
-        if self.keynet:
+        if self.keyset:
+            shift = keyset_key(self.a, raw, voice)
+        elif self.keynet:
             f, guess = key_features(raw, voice, MemoryConfig(low=self.low, high=self.high))
             if f is None:
                 shift = guess
