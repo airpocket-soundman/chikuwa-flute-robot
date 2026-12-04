@@ -396,12 +396,19 @@ class Server:
         """``start``: "listen" or "again"; the runtimes' paths (ear_runtime, memory_runtime, runtime,
         valve_runtime, heads); ``shift_cents``; ``out`` (where the play's record goes); ``max_seconds``;
         ``clip_pcm16_b64`` (optional, 16 kHz): a recorded whistle heard in place of the microphone while it
-        listens, the listening ended by itself when the clip ends (to compare versions on the same whistle)."""
+        listens, the listening ended by itself when the clip ends (to compare versions on the same whistle);
+        ``end_on_silence_s`` (optional): the listening ends by itself once the whistle has sounded for
+        ``min_voiced_s`` (0.3 s) and then nothing voiced was heard for that long; ``listen_only``: the session
+        ends when the listening ends (the song held, nothing played), "again" plays it."""
         from .step8 import Step8
         self.take(client)
-        key = tuple(req.get(k) for k in ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice"))
+        key = tuple(req.get(k) for k in ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice", "graph"))
         held = getattr(self, "step8_held", None)
-        if held is None or held[0] != key:
+        if (held is None or held[0] != key) and req.get("graph"):     # the whole step8 as one ONNX graph (step8p8 on)
+            from .step8_onnx import Step8Graph
+            held = (key, Step8Graph(req["graph"]))
+            self.step8_held = held
+        elif held is None or held[0] != key:
             from .ear_nn import Ear
             load = lambda path: dict(np.load(path))            # noqa: E731
             held = (key, Step8(Ear(load(req["ear_runtime"])), load(req["memory_runtime"]), load(req["runtime"]),
@@ -421,6 +428,9 @@ class Server:
             "input": (0, 1) if again else (1, 0), "pressed": self.buttons(), "fan": None, "modes": [],
             "stopped": None, "audio_start": None, "late": 0,
             "listen_out": req.get("listen_out"), "listen_start": None, "listen_saved": False,
+            "silence_s": float(req["end_on_silence_s"]) if req.get("end_on_silence_s") and not again else None,
+            "min_voiced_s": float(req.get("min_voiced_s", .3)), "voiced": 0, "quiet": 0,
+            "listen_only": bool(req.get("listen_only")) and not again,
             "clip": (np.frombuffer(base64.b64decode(req["clip_pcm16_b64"]), "<i2")
                      if req.get("clip_pcm16_b64") and not again else None), "clip_pos": 320,
             "log": {k: [] for k in ("heard", "valid", "target_cents", "target_voice", "pwm", "valve")}}
@@ -434,6 +444,7 @@ class Server:
             raise ValueError("step8 is not running")
         if ses["s8"].mode == 1:
             ses["input"] = (1, 0)
+            ses["finish"] = True
         return {"mode": ("idle", "listen", "play")[ses["s8"].mode]}
 
     def cmd_step8_stop(self, client, req):
@@ -477,8 +488,18 @@ class Server:
                 frame = np.zeros(320, np.int16)
             else:
                 frame = np.zeros(320, np.int16)
+        if ses["listen_only"] and s8.mode == 1 and ses.get("finish"):
+            return self._step8_end(ses, "listened")      # the song is held; nothing played (step8_start "again")
         out = s8.tick(frame, button=b, double=d, shift=ses["shift"])
         ses["modes"].append(out["mode"])
+        if ses["silence_s"] and out["mode"] == "listen" and "voiced" in out:
+            if out["voiced"]:
+                ses["voiced"], ses["quiet"] = ses["voiced"] + 1, 0
+            else:
+                ses["quiet"] += 1
+            if ses["voiced"] * .01 >= ses["min_voiced_s"] and ses["quiet"] * .01 >= ses["silence_s"]:
+                ses["silence_s"] = None
+                ses["input"], ses["finish"] = (1, 0), True     # finish listening on the next step
         self._step8_listened(ses, out["mode"])
         fan = round(float(out["fan"]), 2) if out["mode"] == "play" else 0.0
         ses["fan_sent"] = ses.get("fan_sent", 0) + 1
@@ -533,6 +554,8 @@ class Server:
                 "0/pcm": self.link.audio.span(ses["audio_start"], self.link.audio.end)
                 if ses["audio_start"] else np.zeros(0, np.int16)})
         s8 = ses["s8"]
+        if why == "listened":
+            why = None
         self.step8_result = {"played": bool(len(heard)), "plays": int(s8.plays), "stopped": why,
                              "listened_steps": int(s8.memory.n) if s8.memory is not None else 0,
                              "heard_error_cents": float(np.abs(heard[m] - tc[m]).mean()) if m.any() else None,

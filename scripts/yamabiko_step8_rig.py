@@ -115,11 +115,11 @@ def main():
     for step in args.steps:
         p = profiles[step]
         step8 = bool(p.get("heads_path"))
-        keys = ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice") if step8             else ("ear_runtime", "runtime", "valve_runtime")
+        keys = ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice", "graph") if step8             else ("ear_runtime", "runtime", "valve_runtime")
         paths = {k: remote_path(p, k + "_path") for k in keys if p.get(k + "_path")}
         tune = rig.call("tune", timeout=60, runtime=paths["runtime"], fan=p.get("fan", .8), ear="nn",
                         ear_runtime=paths["ear_runtime"])
-        shift = float(tune["shift_cents"])
+        shift = float(tune["shift_cents"]) if p.get("shift", True) is not False else 0.0   # see the profile
         cfg = MemoryConfig(low=p.get("low_cents", -10.0), high=p.get("high_cents", 1200.0))
         print(f"{step}: calibrated, home {tune['home_cents']:.0f} cent, shift {shift:+.0f}", flush=True)
         for name, pcm, track in songs:

@@ -66,6 +66,11 @@ class NNConfig:
     # the score's pitch in its rests is whatever the memory recalls there (no rule holding the previous note):
     # trained on songs whose rests carry junk (``junk_rests``), the network has to ignore it itself
     raw_rests: bool = False
+    # the previous play's record kept as a holographic memory (as the score's W): its numbers at instant t times the
+    # position code of t, summed into one small matrix; read back at the look-ahead's instants by their codes, with
+    # the cross-talk of a memory of this many frequencies (0: the record as a table, read exactly)
+    record_keys: int = 0
+    record_hz: float = 25.0      # half the rate of 20 ms steps: neighbouring instants do not blur into each other
 
     @property
     def window(self):
@@ -105,6 +110,22 @@ class NNConfig:
         return 2 if self.valve else 1
 
 
+RECORD_SEED = 7
+
+
+def record_freqs(keys, max_hz, seed=RECORD_SEED):
+    """The practice record's frequencies (fixed, as the score memory's): the same draw in training and runtime."""
+    import numpy as np
+    return np.random.default_rng(seed).uniform(0.0, max_hz, keys)
+
+
+def record_codes(freqs, steps, tick):
+    """Position codes (steps, 2K) of instants 0 .. steps - 1 of the network's step (``tick`` x 10 ms)."""
+    t = torch.arange(steps, device=freqs.device, dtype=freqs.dtype)[:, None]
+    angle = 2 * torch.pi * t * (.01 * tick) * freqs[None]
+    return torch.cat([torch.cos(angle), torch.sin(angle)], 1) / freqs.shape[0] ** .5
+
+
 def junk_rests(cents, voice, generator=None, spread=250.0, jitter=40.0, low=-10.0, high=1200.0):
     """``cents`` with every rest (voice off) replaced by junk like the memory's pitch there: the held pitch moved
     by one random offset per rest (std ``spread``) and a random wobble per step (std ``jitter``), in the flute's
@@ -127,6 +148,9 @@ class NNTwinPerformer(nn.Module):
         self.head = nn.Sequential(nn.Linear(config.hidden, config.hidden), nn.SiLU(), nn.Linear(config.hidden, config.outputs))
         if config.song_slot:
             self.writer = Writer(AdaptiveMemoryConfig(fast_hidden=config.hidden), config.song_slot, config.song_rate)
+        if config.record_keys:
+            import numpy as np
+            self.register_buffer("record_f", torch.tensor(record_freqs(config.record_keys, config.record_hz), dtype=torch.float32))
         if config.rig_memory:
             self.rigmem = Writer(AdaptiveMemoryConfig(fast_hidden=config.hidden), config.rig_memory, config.rig_rate)
             # training only (not exported): guess the rig from the memory, so the memory learns to hold it
@@ -185,6 +209,16 @@ class NNTwinPerformer(nn.Module):
             return {"err": zero, "valid": zero, "pwm": zero, "has": torch.zeros(batch, device=device, dtype=dtype)}
         return [torch.zeros(batch, self.config.song_slot, device=device, dtype=dtype) for _ in range(steps)]
 
+    def recall_record(self, song):
+        """The previous play's record as the holographic memory gives it back: every instant's (err, valid, pwm)
+        times its code summed into R (3, 2K), read at every instant by its code (cross-talk included)."""
+        T = song["err"].shape[1]
+        codes = record_codes(self.record_f, T, self.config.tick)
+        rec = torch.stack([song["err"], song["valid"], song["pwm"]], 2)
+        R = torch.einsum("btc,tk->bck", rec, codes)
+        back = torch.einsum("bck,tk->btc", R, codes)
+        return {"err": back[..., 0], "valid": back[..., 1], "pwm": back[..., 2], "has": song["has"], "recalled": True}
+
     def write(self, song, cents, voice, t, heard, valid, estimate, pwm, fast):
         """Remember what happened two steps ago (the heard pitch has caught up by now)."""
         normalize = self.plant.config.normalize
@@ -242,6 +276,8 @@ class NNTwinPerformer(nn.Module):
             song = list(song) if song is not None else self.empty_song(batch, steps, device, dtype)
         if cfg.prev_play:
             song = song if song is not None else self.empty_song(batch, steps, device, dtype)
+            if cfg.record_keys and not song.get("recalled"):      # the record as the holographic memory gives it
+                song = self.recall_record(song)
             rec_err, rec_valid = [], []
         if cfg.rig_memory:                               # carried over from the songs before on this rig
             rig = rig if rig is not None else torch.zeros(batch, cfg.rig_memory, device=device, dtype=dtype)
@@ -350,5 +386,5 @@ class NNTwinPerformer(nn.Module):
             grown[:, :w.shape[1]] = w
             state["inp.weight"] = grown
         missing, unexpected = model.load_state_dict(state, strict=False)
-        assert not unexpected and all(k.startswith(("writer.", "rigmem.", "rig_aux.")) for k in missing), (missing, unexpected)
+        assert not unexpected and all(k.startswith(("writer.", "rigmem.", "rig_aux.", "record_f")) for k in missing), (missing, unexpected)
         return model

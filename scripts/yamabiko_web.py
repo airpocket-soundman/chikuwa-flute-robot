@@ -370,6 +370,18 @@ class WhistleJob:
             return self._launch(self._step8, profile, "listen", first="step8 の準備中")
         return self._launch(self._run, bool(quantize), profile)
 
+    def memorize(self, step=None, silence_s=1.2):
+        """step8 only (the talk's demo): listen to the example and keep it, ending by itself after ``silence_s``
+        of silence; nothing is played (phase "ready").  "again" (replay) plays it, better with each play."""
+        if self.tuning is None:
+            raise ValueError(NEED_CALIBRATION)
+        if step and step != self.step:
+            self.choose(step)
+        profile = self.profiles[self.step]
+        if not profile.get("heads_path"):
+            raise ValueError(f"{profile['name']} は お手本記憶 に対応していません（step8 系だけ）")
+        return self._launch(self._step8, profile, "listen", float(silence_s), first="お手本記憶の準備中")
+
     def calibrate(self, step=None):
         if step and step != self.step:
             self.choose(step)
@@ -666,6 +678,8 @@ class WhistleJob:
                                         if self.state.get("phase") == "record" and self.state.get("record_began")
                                         else None),
                         song_step=self.song["step"] if self.song else None, has_song=self.song is not None,
+                        step8_song=self.song.get("step8") if self.song else None,   # held by step8 (listened here)
+                        song_stamp=self.song.get("stamp") if self.song else None,
                         steps=[{"name": n, "title": p.get("title", n), "ear": p.get("ear", "yin"),
                                 "memory": bool(p.get("memory_runtime")), "valve_nn": bool(p.get("valve_runtime"))}
                                for n, p in self.profiles.items()])
@@ -702,6 +716,8 @@ class WhistleJob:
         import numpy as np
         from flute_rl.yamabiko.residual_numpy import runtime_for
         name = profile["name"]
+        if profile.get("shift", True) is False:       # the actuator hears the flute's offset itself (step8p8 on)
+            return 0.0
         if name not in self.twin_home:
             self.twin_home[name] = float(runtime_for(dict(np.load(profile["runtime_path"]))).cents_at(0.0))
         return float(np.clip(self.tuning["home_cents"] - self.twin_home[name], -150, 150))
@@ -791,7 +807,7 @@ class WhistleJob:
         finally:
             self._release(rig)
 
-    def _step8(self, profile, start):
+    def _step8(self, profile, start, memorize_s=None):
         """step8 / step8p: the server runs the one object every 10 ms (cmd_step8).  "listen": it listens until
         the board button, then plays what it heard and stops by itself; "again": it plays the song it holds again
         with the record of its last play (practice).  The server takes the button meanwhile."""
@@ -805,10 +821,13 @@ class WhistleJob:
             if start == "listen":
                 stamp = time.strftime("%Y%m%d_%H%M%S")
                 self.practice, self.plays = [], []
+                if memorize_s:
+                    self.song = None              # the server's song is overwritten now: no play until it is held
                 self._set(whistle=None, cleaned=None, target=None, voice=None, report=None, heard=None,
                           relative_mae=None, plays_n=0, plays_id=None, archive=None)
-                self._set(phase="record", message=f"{profile['name']}：口笛をどうぞ。吹き終わったら「録音終了して演奏」"
-                                                   "（そのまま演奏して、終わると止まります）",
+                self._set(phase="record", message=f"{profile['name']}：口笛をどうぞ。" + (
+                              "吹き終わって静かになると、覚えて待ちます" if memorize_s else
+                              "吹き終わったら「録音終了して演奏」（そのまま演奏して、終わると止まります）"),
                           record_began=time.monotonic(), max_seconds=60.0)
             else:
                 stamp = self.song["stamp"]
@@ -823,8 +842,10 @@ class WhistleJob:
                      memory_runtime=profile["memory_runtime_path"], runtime=profile["runtime_path"],
                      valve_runtime=profile["valve_runtime_path"], heads=profile["heads_path"],
                      **({"key_practice": profile["key_practice_path"]} if profile.get("key_practice_path") else {}),
+                     **({"graph": profile["graph_path"]} if profile.get("graph_path") else {}),
                      shift_cents=self.shift_for(profile), out=str(out), max_seconds=150,
-                     listen_out=str(WHISTLE_DIR / f"{stamp}_whistle.npz") if start == "listen" else None)
+                     listen_out=str(WHISTLE_DIR / f"{stamp}_whistle.npz") if start == "listen" else None,
+                     **({"end_on_silence_s": memorize_s, "listen_only": True} if memorize_s else {}))
             finished_sent = False
             while True:
                 st = rig.call("step8_status")
@@ -845,6 +866,12 @@ class WhistleJob:
             self._note_buttons(rig)
             if result.get("stopped") in ("button", "stop"):
                 raise Stopped("止めました" if result["stopped"] == "stop" else "EXEC ボタン：すべて止めてリセットしました")
+            if memorize_s and not result.get("played") and result.get("listened_steps", 0) >= 10:
+                self.song = {"step": profile["name"], "path": None, "voice": None, "stamp": stamp, "pcm": None,
+                             "sr": None, "quantize": False, "fixed": True, "step8": profile["name"]}
+                self._set(phase="ready", message="お手本を覚えました。「演奏」で吹きます（押すたびに練習します）",
+                          listened_steps=result["listened_steps"])
+                return
             if not result.get("played"):
                 self._set(phase="idle", message="何も聞こえなかったので吹きませんでした。「録音」から、もう一度どうぞ")
                 return
@@ -1237,7 +1264,7 @@ svg{width:100%;height:auto;display:block}.legend span{display:inline-block;margi
 </main><script>
 const $=id=>document.getElementById(id);
 function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v).trim()}
-const PHASE={idle:"待機中",prepare:"準備中",tune:"キャリブレーション中",record:"録音中",analyse:"聞き取り中",play:"演奏中",done:"完了",saved:"保存しました",error:"エラー"};
+const PHASE={idle:"待機中",prepare:"準備中",tune:"キャリブレーション中",record:"録音中",analyse:"聞き取り中",play:"演奏中",ready:"演奏できます",done:"完了",saved:"保存しました",error:"エラー"};
 function plot(svg,series,H){
   H=H||260;const W=860,L=56,R=10,T=10,B=30;let lo=Infinity,hi=-Infinity,n=1;
   for(const s of series){n=Math.max(n,s.y.length);for(const v of s.y){if(v!==null){lo=Math.min(lo,v);hi=Math.max(hi,v)}}}
@@ -1432,6 +1459,7 @@ def make_handler(bench: Bench, whistle: "WhistleJob"):
                 "/api/stop": bench.stop,
                 "/api/whistle/start": lambda: whistle.start(req.get("quantize", False), req.get("step")),
                 "/api/whistle/finish": whistle.finish,
+                "/api/whistle/memorize": lambda: whistle.memorize(req.get("step"), req.get("silence_s", 1.2)),
                 "/api/whistle/replay": lambda: whistle.replay(),
                 "/api/whistle/mode": lambda: whistle.set_mode(req.get("collect"), req.get("kind"), req.get("seconds")),
                 "/api/whistle/take": whistle.start_take,

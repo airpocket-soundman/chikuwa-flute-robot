@@ -263,6 +263,8 @@ def export_nn(model, twin, row=0):
     arrays["nn.prev_play"] = np.array(int(model.config.prev_play))
     arrays["nn.tick"] = np.array(int(model.config.tick))          # 10 ms steps per network step (old files: 1)
     arrays["nn.raw_rests"] = np.array(int(model.config.raw_rests))  # the score's rests as recalled (old files: held)
+    if model.config.record_keys:                                   # the practice record as a holographic memory
+        arrays["nn.record_freqs"] = model.record_f.detach().cpu().numpy().astype(np.float64)
     if model.config.rig_memory:
         for index, layer in enumerate(model.rigmem.candidate):
             if hasattr(layer, "weight"):
@@ -301,6 +303,14 @@ class NNRuntime(Runtime):
         self.tick = int(self.a["nn.tick"]) if "nn.tick" in self.a else 1
         self.window, self.prev_look = looks(WINDOW, self.tick), looks(PREV_LOOK, self.tick)
         self.song_look = looks(SONG_LOOKAHEAD, self.tick)
+        # the practice record as a holographic memory (nn.record_freqs): R (3, 2K) written every step, the previous
+        # play's R read at the look-ahead's instants; else a table read exactly
+        self.record_f = np.asarray(self.a["nn.record_freqs"], np.float64) if "nn.record_freqs" in self.a else None
+
+    def record_code(self, steps):
+        f = self.record_f
+        angle = 2 * np.pi * np.asarray(steps, np.float64)[:, None] * (.01 * self.tick) * f[None]
+        return np.concatenate([np.cos(angle), np.sin(angle)], 1) / np.sqrt(len(f))
 
     def prepare(self, cents, voice, keep_song_memory=True):
         self.cents = np.asarray(cents, np.float64); self.voice = np.asarray(voice, bool)
@@ -317,6 +327,10 @@ class NNRuntime(Runtime):
             self.prev = self.rec if same else {"err": np.zeros(steps), "valid": np.zeros(steps), "pwm": np.zeros(steps)}
             self.prev_has = 1.0 if same else 0.0
             self.rec = {"err": np.zeros(steps), "valid": np.zeros(steps), "pwm": np.zeros(steps)}
+            if self.record_f is not None:                 # the holographic record: this play's R from zero
+                K2 = 2 * len(self.record_f)
+                self.prev_R = self.rec_R if (same and getattr(self, "rec_R", None) is not None) else np.zeros((3, K2))
+                self.rec_R = np.zeros((3, K2))
 
     def command(self, t):
         steps = len(self.cents)
@@ -366,6 +380,9 @@ class NNRuntime(Runtime):
     def _prev_features(self, t):
         steps = len(self.cents)
         look = [min(t + k, steps - 1) for k in self.prev_look]
+        if self.record_f is not None:                     # read back from the holographic record
+            back = self.prev_R @ self.record_code(look).T                  # (3, looks)
+            return [back[0], back[1], back[2], [self.prev_has]]
         return [self.prev["err"][look], self.prev["valid"][look], self.prev["pwm"][look], [self.prev_has]]
 
     def observe(self, heard, valid, current=None):
@@ -379,6 +396,8 @@ class NNRuntime(Runtime):
             self.rec["err"][t] = ((self.heard - self.cents[t]) / self.scale) if self.valid else 0.0
             self.rec["valid"][t] = float(self.valid)
             self.rec["pwm"][t] = self.pwm
+            if self.record_f is not None:
+                self.rec_R += np.outer([self.rec["err"][t], self.rec["valid"][t], self.pwm], self.record_code([t])[0])
         if current is not None:
             self.current = float(current)
         if self.nn_slot:

@@ -7,7 +7,10 @@ Each step folder holds its trained runtime and a profile:
 
 Optional: "ear": "nn" with "ear_runtime" (the ear network instead of YIN, step3), "valve_runtime" (a separate valve network run beside the actuator runtime; without it the valve
 follows the score) and "whistle" (options of whistle.clean_track, e.g. {"max_gap_steps": 2} to keep short
-tongued gaps).
+tongued gaps).  "shift": false: the calibration's offset of the home note is not added to the score (the
+actuator network hears the flute's offset and plays through it; the calibration still checks the rig).  "graph": the
+whole step8 as one ONNX graph (scripts/export_step8_run_onnx.py), which the server runs (step8_onnx.Step8Graph) in
+place of the NumPy step8 built from the other files (they stay: the simulator and the tests use them).
 
 The code is shared: the runtime file says which performer it is (residual_numpy.runtime_for), the profile
 says how to run it.  No NumPy or torch here, so the UNO Q's web page can read the profiles.
@@ -37,6 +40,8 @@ def load_profiles(root: pathlib.Path | str = MODELS) -> dict:
             profile["key_practice_path"] = str(path.parent / profile["key_practice"])
         if profile.get("heads"):                           # step8: the conductor and end networks
             profile["heads_path"] = str(path.parent / profile["heads"])
+        if profile.get("graph"):                           # step8p8: the whole step8 as one ONNX graph
+            profile["graph_path"] = str(path.parent / profile["graph"])
         profile.setdefault("whistle", {})
         profile.setdefault("ear", "yin")
         out[profile["name"]] = profile

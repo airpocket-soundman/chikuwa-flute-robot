@@ -194,6 +194,12 @@ def main():
     ap.add_argument("--raw-rests", action="store_true",
                     help="junk in the songs' rests (nn_performer.junk_rests): the network learns to ignore the score's "
                          "pitch there, so step8 can give the memory's pitch in rests as it is (no rule holding the note)")
+    ap.add_argument("--offset-spread", type=float, default=None,
+                    help="cents the rigs' flute offset is spread by (+-; default 5): wider when step8 adds no "
+                         "calibration offset to the score (profile \"shift\": false)")
+    ap.add_argument("--record-keys", type=int, default=0,
+                    help="the practice record as a holographic memory of this many frequencies (from --init: the network "
+                         "learns to read the record through its cross-talk)")
     ap.add_argument("--rest-next", type=float, default=0.0,
                     help="weight of the pitch in the rests against the next note's (the plunger waits there, unheard)")
     ap.add_argument("--recall-songs", default=None,
@@ -214,6 +220,9 @@ def main():
     if args.dump_steps and not args.dump_dir:
         args.dump_dir = str(pathlib.Path("runs/twin_viewer") / pathlib.Path(args.out).name)
     torch.manual_seed(args.seed); rng = np.random.default_rng(args.seed)
+    if args.offset_spread is not None:
+        import yamabiko_twin_finetune
+        yamabiko_twin_finetune.SHIFTED["flute_offset_cents"] = args.offset_spread
     twin, temp_c, plant_name = load_twin(args.twin, device)
     plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **({"temp_c": temp_c} if temp_c else {})))
     train_plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(
@@ -236,6 +245,8 @@ def main():
             upgrade.update(tick=args.tick)
         if args.raw_rests:
             upgrade.update(raw_rests=True)
+        if args.record_keys:
+            upgrade.update(record_keys=args.record_keys)
         model = NNTwinPerformer.from_checkpoint(torch.load(args.init, map_location=device, weights_only=False),
                                                 plant, device, **upgrade)
         args.imitate_steps = 0
@@ -302,9 +313,16 @@ def main():
         mae = float(np.mean(per_play[1:])) if practice else per_play[0]       # practice: plays 2.. count
         miss = float(valve_miss(result, eval_voice))
         evaluate.miss = miss
-        return mae, float(tv), mae + 100 * args.smooth * float(tv) + 100 * args.valve_weight * miss
+        rest_gap = 0.0                                # --rest-next: how far from the next note it waits in the rests
+        if args.rest_next:
+            target = next_note(eval_cents, eval_voice)
+            rest = ~eval_voice & torch.isfinite(target)
+            rest_gap = float((result["pitch_cents"] - target)[rest].abs().mean()) if rest.any() else 0.0
+        evaluate.rest_gap = rest_gap
+        return mae, float(tv), (mae + 100 * args.smooth * float(tv) + 100 * args.valve_weight * miss
+                                + args.rest_next * rest_gap)
 
-    evaluate.miss = 0.0
+    evaluate.miss, evaluate.rest_gap = 0.0, 0.0
     if TICK == 1:
         t_result, _, _ = teacher_play(teacher, plant, eval_rigs, eval_twin, eval_cents, eval_voice,
                                       torch.Generator(device).manual_seed(0))
@@ -328,6 +346,7 @@ def main():
             print(f"imitate {step:4d} mse {float(loss):.4f}  {time.time() - started:6.0f}s", flush=True)
     mae, tv, score = evaluate()
     print(f"{'start' if args.init else 'after imitation'}: MAE {mae:.1f} cents, mean |dPWM| {tv:.3f}"
+          f"{f', rest gap {evaluate.rest_gap:.0f} cents' if args.rest_next else ''}"
           f"{f'  per play {evaluate.per_play}' if (practice or rig_mode) else ''}", flush=True)
     best = {"step": 0, "mae": mae, "dpwm": tv, "score": score, "per_play": evaluate.per_play}
     best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -391,7 +410,8 @@ def main():
         if step % args.eval_every == 0 or step == args.steps:
             mae, tv_e, score = evaluate()
             history.append({"step": step, "mae": mae, "dpwm": tv_e, "per_play": evaluate.per_play})
-            print(f"eval {step}: MAE {mae:.1f} |dPWM| {tv_e:.3f} valve miss {evaluate.miss:.3f} score {score:.1f}"
+            print(f"eval {step}: MAE {mae:.1f} |dPWM| {tv_e:.3f} valve miss {evaluate.miss:.3f}"
+                  f"{f' rest gap {evaluate.rest_gap:.0f}' if args.rest_next else ''} score {score:.1f}"
                   f"{f'  per play {evaluate.per_play}' if (practice or rig_mode) else ''}", flush=True)
             if score < best["score"]:
                 best = {"step": step, "mae": mae, "dpwm": tv_e, "score": score, "per_play": evaluate.per_play}
