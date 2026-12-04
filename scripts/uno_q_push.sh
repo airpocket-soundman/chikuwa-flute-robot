@@ -3,7 +3,8 @@
 #   scripts/uno_q_push.sh [policy.npz ...]
 #   UNOQ=ssh scripts/uno_q_push.sh             # ssh host "unoq", set up by scripts/uno_q_setup_wifi.sh
 # flute_rl/ (without the torch modules), the scripts of the real rig, the firmware source and the given
-# files (policies, runtimes, targets). E2E deployment uses a NumPy .npz exported on the PC.
+# files (policies, runtimes, targets). E2E deployment uses a NumPy .npz exported on the PC; a step with a graph
+# (models/<step>/onnx/step8_run.onnx) needs onnxruntime on the UNO Q: its wheel unpacked in ~/ort/lib (YAMABIKO_ORT).
 # Then on the UNO Q: cd /home/arduino/yamabiko && python3 scripts/...
 set -e
 cd "$(dirname "$0")/.."
@@ -34,9 +35,13 @@ put mcu/yamabiko_fw/yamabiko_fw.ino "$D/yamabiko_fw/yamabiko_fw.ino"
 for dir in models/*/; do
   [ -f "$dir/profile.json" ] || continue
   sh_ "mkdir -p $D/$dir"
-  for f in "$dir"profile.json "$dir"*_runtime.npz "$dir"target_*.npz; do
+  for f in "$dir"profile.json "$dir"*.npz; do      # the runtimes, targets and heads the profile names
     [ -f "$f" ] && put "$f" "$D/$f"
   done
+  if [ -f "$dir"onnx/step8_run.onnx ]; then      # step8 as one ONNX graph (profile "graph")
+    sh_ "mkdir -p $D/${dir}onnx"
+    put "$dir"onnx/step8_run.onnx "$D/${dir}onnx/step8_run.onnx"
+  fi
 done
 # the archive clips for the play page (scripts/archive_pack.py; local only, not in git)
 if [ -d runs/archive_pack ]; then

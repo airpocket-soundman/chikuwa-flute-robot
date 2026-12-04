@@ -1,0 +1,24 @@
+{
+  "name": "step8p9",
+  "title": "step8p9: step8p8 の休符の保持を記憶のゲート NN で（前の音で待つ規則なし）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_off_02_runtime.npz",
+  "valve_runtime": "valve_t20_off2_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02kh_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "graph": "onnx/step8_run.onnx"
+}

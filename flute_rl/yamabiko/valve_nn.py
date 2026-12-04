@@ -74,7 +74,7 @@ def play_with_valve(actuator, valve, plant, cents, voice, parameters, twin, gene
     with torch.no_grad():
         state = plant.initial_state(batch, device, dtype)
         state.position = torch.rand(batch, generator=generator, device=device, dtype=dtype) * .8
-        for _ in range(130):
+        for _ in range(0 if actuator.config.self_home else 130):     # self homing: in the rest before the song
             state = plant.step(state, -torch.ones(batch, device=device, dtype=dtype), parameters)
         heard_state = listener.initial_state(batch, device, dtype)
         estimate, fast = actuator.start(batch, device, dtype, twin)

@@ -194,6 +194,9 @@ def main():
     ap.add_argument("--raw-rests", action="store_true",
                     help="junk in the songs' rests (nn_performer.junk_rests): the network learns to ignore the score's "
                          "pitch there, so step8 can give the memory's pitch in rests as it is (no rule holding the note)")
+    ap.add_argument("--self-home", action="store_true",
+                    help="the network homes the plunger itself from wherever it is, in a rest of 1.2 to 2 s before the "
+                         "song (step8 then has no homing run: its lead is the homing's time and the lead before)")
     ap.add_argument("--offset-spread", type=float, default=None,
                     help="cents the rigs' flute offset is spread by (+-; default 5): wider when step8 adds no "
                          "calibration offset to the score (profile \"shift\": false)")
@@ -231,6 +234,8 @@ def main():
                                                     plant, device).eval()
     if args.init:
         upgrade = dict(valve=True, current=True, self_home=True) if args.all_nn else {}
+        if args.self_home:
+            upgrade.update(self_home=True)
         if args.twin_free:
             upgrade.update(twin_free=True, positions=False)
         if args.song_slot:

@@ -116,6 +116,7 @@ def episode(step8, frames, rig, room_rng, plays=1):
                 s8.tick(room_rng.normal(0, 3e-4, FRAME))
         emitted, heard, end_at, s8_last_t = {}, None, None, 0
         cur, sub = None, 0                     # networks of a longer step: the 10 ms steps of their step t
+        extra = s8.lead * s8.k - LEAD_STEPS    # a longer lead (an actuator that homes itself): scored from the score's
         for k in range(WARM_STEPS + HOMING_STEPS + 60 * 100):
             press = k == 0
             out = s8.tick(None, button=1 if press and p == 0 else 0, double=1 if press and p else 0, heard=heard)
@@ -126,13 +127,14 @@ def episode(step8, frames, rig, room_rng, plays=1):
             heard = (h, valid)
             if "t" in out:                     # the pitch per 10 ms step, as the score (t * k + the call between)
                 cur, sub = out["t"], 0
-                emitted[cur * s8.k] = c
-                s8_last_t = cur * s8.k
+                emitted[cur * s8.k - extra] = c
+                s8_last_t = cur * s8.k - extra
             elif cur is not None and sub + 1 < s8.k:
                 sub += 1
-                emitted[cur * s8.k + sub] = c
+                emitted[cur * s8.k + sub - extra] = c
             elif k >= WARM_STEPS + HOMING_STEPS:
                 s8_last_t = k
+        emitted = {t: c for t, c in emitted.items() if t >= 0}
         t_max = max(emitted) + 1 if emitted else 0
         em = np.full(t_max, np.nan)
         for t, c in emitted.items():

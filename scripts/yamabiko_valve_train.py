@@ -72,6 +72,7 @@ def travel_target(plant, twin, cents, voice, speed_share=.8, cap=40, min_leap=15
 
 TICK = 1      # 10 ms steps per network step (the actuator's)
 RAW_RESTS = False      # the actuator takes the rests as recalled: junk there (nn_performer.junk_rests)
+SELF_HOME = 0          # an actuator that homes itself: this many network steps of rest before every song (step8's lead)
 
 
 def at_tick(cents, voice):
@@ -80,6 +81,9 @@ def at_tick(cents, voice):
         cents, voice = cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()
     if RAW_RESTS:
         cents = junk_rests(cents, voice)
+    if SELF_HOME:                                       # the rest before the song, the target at its first note
+        cents = torch.cat([cents[:, :1].expand(-1, SELF_HOME), cents], 1)
+        voice = torch.cat([torch.zeros_like(voice[:, :SELF_HOME]), voice], 1)
     return cents, voice
 
 
@@ -140,9 +144,13 @@ def main():
                                                plant, device).eval()
     for p in actuator.parameters():
         p.requires_grad_(False)
-    global TICK, RAW_RESTS
+    global TICK, RAW_RESTS, SELF_HOME
     TICK = actuator.config.tick                        # the valve network runs with the actuator
     RAW_RESTS = actuator.config.raw_rests
+    if actuator.config.self_home:                      # step8's lead then: the lead and the homing's time
+        from flute_rl.yamabiko.features import ticks
+        from flute_rl.yamabiko.step8 import HOMING_STEPS, LEAD_STEPS
+        SELF_HOME = ticks(LEAD_STEPS, TICK) + -(-HOMING_STEPS // TICK)
     args.cap = max(1, -(-args.cap // TICK))
     valve = ValveNN(plant.config.normalize, ValveConfig(twin_free=args.twin_free, tick=TICK)).to(device)
     generator = torch.Generator(device).manual_seed(args.seed)

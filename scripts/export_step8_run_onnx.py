@@ -49,7 +49,7 @@ from flute_rl.yamabiko.features import PREV_LOOK, WINDOW, looks, ticks  # noqa: 
 from flute_rl.yamabiko.profiles import load_profiles  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import CONSTANTS  # noqa: E402
 from flute_rl.yamabiko.score_memory import HIST_HI, HIST_LO, KEY_LEVELS, RAW_HALF, RAW_MID, STEP_S  # noqa: E402
-from flute_rl.yamabiko.step8 import (END_LOOK as END_LOOK_10MS, HOMING_STEPS, LEAD_STEPS as LEAD_10MS,  # noqa: E402
+from flute_rl.yamabiko.step8 import (END_LOOK as END_LOOK_10MS, HOMING_STEPS, self_homing, LEAD_STEPS as LEAD_10MS,  # noqa: E402
                                      MAX_PLAY_STEPS, TAIL_STEPS as TAIL_10MS, WARM_STEPS)
 
 F, I64, B = TensorProto.FLOAT, TensorProto.INT64, TensorProto.BOOL
@@ -98,6 +98,8 @@ def build(profile):
     WIN, END_LOOK, PREV = looks(WINDOW, tick), looks(END_LOOK_10MS, tick), looks(PREV_LOOK, tick)
     LEAD, TAIL = ticks(LEAD_10MS, tick), ticks(TAIL_10MS, tick)
     WARM, HOMING = ticks(WARM_STEPS, tick), -(-HOMING_STEPS // tick)
+    if self_homing(act):                                # the actuator homes itself: the homing's time is lead
+        LEAD, HOMING = LEAD + HOMING, 0
     PER_S, NMAX = 100 // tick, MAX_PLAY_STEPS // tick
     NB = WARM * CHUNK                                   # the recalled song's buffers
     assert NB >= NMAX + 5 * TAIL + max(END_LOOK) + 1, (NB, NMAX)
@@ -334,7 +336,54 @@ def build(profile):
     mref = g.n("Max", [g.n("GatherElements", [S["MAS"], mid], "key_mass_mid", "key/mass_mid", axis=1), c("key/m_eps", [[1e-6]])],
                "mass_ref_new", "key/mass_ref")
     raw_f = S["RAW"]
-    if hold:
+    if hold and "mem.hold.0.w" in mem:
+        # the memory's hold head (score_memory.hold_pitch): h = g r + (1 - g) h, s = g + (1 - g) s, held = h / s, the
+        # gate from the voice probability.  The whole song at once: inside each stretch of CHUNK instants by its
+        # decay matrix, then the stretches' ends carried by theirs
+        C = NB // CHUNK
+        tri = lambda m: np.tril(np.ones((m, m), np.float32))  # noqa: E731
+        pv = g.n("Clip", [S["VOI"], c("hold/p_lo", 1e-4), c("hold/p_hi", 1 - 1e-4)], "hold_p", "hold/p")
+        lg = g.n("Div", [g.n("Log", [g.n("Div", [pv, g.n("Sub", [c("hold/one", 1.0), pv], "hold_1mp", "hold/one_minus_p")],
+                                         "hold_odds", "hold/odds")], "hold_logit", "hold/logit"), c("hold/four", 4.0)], "hold_lg4", "hold/logit_4")
+        xg = g.n("Concat", [g.n("Transpose", [lg], "hold_lgT", "hold/logit_T", perm=[1, 0]),
+                            g.n("Transpose", [pv], "hold_pT", "hold/p_T", perm=[1, 0])], "hold_x", "hold/x", axis=1)       # (NB, 2)
+        z0 = g.n("Tanh", [g.n("Add", [g.n("MatMul", [xg, c("hold/w0T", mem["mem.hold.0.w"].T)], "hold_m0", "hold/m0"), c("hold/b0", mem["mem.hold.0.b"])],
+                                  "hold_a0", "hold/a0")], "hold_z0", "hold/z0")
+        z1 = g.n("Add", [g.n("MatMul", [z0, c("hold/w2T", mem["mem.hold.2.w"].T)], "hold_m2", "hold/m2"), c("hold/b2", mem["mem.hold.2.b"])], "hold_z1", "hold/z1")
+        gate = g.n("Clip", [g.n("Sigmoid", [g.n("Reshape", [z1, c("hold/row", [1, NB], np.int64)], "hold_z1r", "hold/z1_row")], "hold_g0", "hold/g0"),
+                            c("hold/g_lo", 1e-4), c("hold/g_hi", 1 - 1e-4)], "hold_g1", "hold/g1")
+        gate = g.where(nmask, gate, c("hold/gz", [[0.0]]), "hold_g")                                    # past n: nothing
+        la = g.n("Reshape", [g.n("Log", [g.n("Sub", [c("hold/one2", 1.0), gate], "hold_a", "hold/a")], "hold_la0", "hold/log_a"),
+                             c("hold/CL", [C, CHUNK], np.int64)], "hold_la", "hold/log_a_CL")
+        L = g.n("CumSum", [la, "key/ax1s"], "hold_L", "hold/L")                                            # (C, CHUNK)
+        dif = g.n("Sub", [g.n("Unsqueeze", [L, c("hold/ax2", [2], np.int64)], "hold_Lt", "hold/L_t"),
+                          g.n("Unsqueeze", [L, c("hold/ax1", [1], np.int64)], "hold_Lj", "hold/L_j")], "hold_dif", "hold/dif")   # (C, t, j)
+        M = g.n("Mul", [g.n("Exp", [g.n("Min", [dif, c("hold/z3", 0.0)], "hold_dmin", "hold/dif_min")], "hold_e", "hold/exp"),
+                        c("hold/tri", tri(CHUNK)[None])], "hold_M", "hold/M")
+        gr = g.n("Reshape", [g.n("Mul", [gate, S["RAW"]], "hold_gr0", "hold/g_r"), c("hold/CL1", [C, CHUNK, 1], np.int64)], "hold_gr", "hold/g_r_CL")
+        g1 = g.n("Reshape", [gate, "hold/CL1"], "hold_g_CL", "hold/g_CL")
+        hl = g.n("Reshape", [g.n("MatMul", [M, gr], "hold_hl0", "hold/h_local0"), "hold/CL"], "hold_hl", "hold/h_local")      # (C, CHUNK)
+        sl_ = g.n("Reshape", [g.n("MatMul", [M, g1], "hold_sl0", "hold/s_local0"), "hold/CL"], "hold_sl", "hold/s_local")
+        P = g.n("Exp", [L], "hold_P", "hold/P")                                                            # decay since the stretch began
+        last = lambda x, name: sl(x, CHUNK - 1, CHUNK, 1, name)  # noqa: E731
+        Ld = g.n("CumSum", [g.n("Reshape", [last(L, "hold/L_end"), c("hold/C1", [1, C], np.int64)], "hold_Le", "hold/L_end_row"), "key/ax1s"],
+                 "hold_Ld", "hold/Ld")                                                                     # (1, C)
+        Ld_c = g.n("Transpose", [Ld], "hold_LdT", "hold/Ld_T", perm=[1, 0])                                # (C, 1)
+        Mc = g.n("Mul", [g.n("Exp", [g.n("Min", [g.n("Sub", [Ld_c, Ld], "hold_dc", "hold/dif_c"), c("hold/z4", 0.0)], "hold_dcm", "hold/dif_c_min")],
+                               "hold_ec", "hold/exp_c"), c("hold/tri_c", tri(C))], "hold_Mc", "hold/M_c")        # (C, C)
+        shift1 = c("hold/shift", np.eye(C, k=-1, dtype=np.float32))                                        # the carry into stretch c: c - 1's
+        carry = lambda x, name: g.n("MatMul", [shift1, g.n("MatMul", [Mc, last(x, f"{name}_end")], f"{name}_c0", f"{name}/carry0")],  # noqa: E731
+                                    f"{name}_cin", f"{name}/carry_in")                                     # (C, 1)
+        h = g.n("Add", [hl, g.n("Mul", [P, carry(hl, "hold/h")], "hold_hc", "hold/h_carried")], "hold_h", "hold/h")
+        s_ = g.n("Add", [sl_, g.n("Mul", [P, carry(sl_, "hold/s")], "hold_sc", "hold/s_carried")], "hold_s", "hold/s")
+        h = g.n("Reshape", [h, "hold/row"], "hold_h_row", "hold/h_row")
+        s_ = g.n("Reshape", [s_, "hold/row"], "hold_s_row", "hold/s_row")
+        held = g.n("Div", [h, g.n("Max", [s_, c("hold/s_eps", 1e-6)], "hold_smax", "hold/s_floor")], "hold_held", "hold/held")
+        first_s = g.n("ArgMax", [g.n("Cast", [g.n("GreaterOrEqual", [s_, half], "hold_seen", "hold/seen")], "hold_seen_f", "hold/seen_f", to=F)],
+                      "hold_first", "hold/first", axis=1, keepdims=1)                                       # (1, 1)
+        front = g.n("GatherElements", [held, first_s], "hold_front", "hold/front", axis=1)
+        raw_f = g.where(g.n("Less", [c("hold/pos_i", np.arange(NB)[None], np.int64), first_s], "hold_before", "hold/before"), front, held, "hold_raw")
+    elif hold:
         # every instant's pitch: its own in a note, the last note's in a rest, the first note's before it.  The
         # voiced instants' places in order (scattered at their count), read back at each instant's count
         vb = g.n("And", [nmask, g.n("GreaterOrEqual", [S["VOI"], half], "hold_v", "hold/voiced")], "hold_vb", "hold/voiced_in")

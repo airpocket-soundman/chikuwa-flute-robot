@@ -1,0 +1,28 @@
+{
+  "memory": "runs/tick20/mem_t20_02.pt",
+  "runtime": "runs/tick20/mem_t20_02k_runtime.npz",
+  "kept": {
+    "test": {
+      "rest": 60.2,
+      "note": 57.2,
+      "unvoiced": 59.6
+    },
+    "real": {
+      "rest": 34.6,
+      "note": 11.2,
+      "unvoiced": 34.4
+    }
+  },
+  "rule": {
+    "test": {
+      "rest": 64.7,
+      "note": 56.5,
+      "unvoiced": 63.0
+    },
+    "real": {
+      "rest": 37.6,
+      "note": 10.5,
+      "unvoiced": 36.7
+    }
+  }
+}

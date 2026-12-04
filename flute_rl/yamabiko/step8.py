@@ -66,6 +66,12 @@ def end_features(reads, u, mass_ref, n=None, ahead=None, end_look=END_LOOK, per_
     return np.array(f, np.float32)
 
 
+def self_homing(actuator_arrays) -> bool:
+    """Whether the actuator homes the plunger itself (NNConfig.self_home, the third of ``nn.flags``)."""
+    flags = actuator_arrays.get("nn.flags")
+    return flags is not None and len(np.ravel(flags)) > 2 and bool(np.ravel(flags)[2])
+
+
 def ahead_of(probs):
     """For every instant i: the highest of ``probs`` after i + max(END_LOOK) (0 past the end)."""
     out = np.zeros(len(probs) + 1)
@@ -117,6 +123,9 @@ class Recalled:
         u = int(t) - self.lead
         i = min(max(u, 0), self.n - 1)
         if self.field == "cents":
+            held = getattr(self.memory, "_hold_cents", None)
+            if held is not None and not self.raw_rests and not self.adjust:     # the memory's hold head
+                return float(held[i]) + self.shift
             if not self.raw_rests:
                 i = self._last_voiced(i)
             cents, p, _ = self.cache(i)
@@ -166,6 +175,8 @@ class Step8:
         self.k = k
         self.lead, self.tail = ticks(LEAD_STEPS, k), ticks(TAIL_STEPS, k)
         self.warm, self.homing = ticks(WARM_STEPS, k), -(-HOMING_STEPS // k)
+        if self_homing(actuator_arrays):               # the actuator homes the plunger itself: the homing's time
+            self.lead, self.homing = self.lead + self.homing, 0   # is a longer rest before the song, its to play
         self.end_look = looks(END_LOOK, k)
         self.per_s = 100 // k                          # the networks' steps in a second
         self.max_listen = MAX_PLAY_STEPS // k
@@ -357,6 +368,10 @@ class Step8:
                         shift = self.memory.shift_from_raw(raw[:n], voice[:n])
                         cents = np.clip(raw + shift, self.memory.low, self.memory.high)
                         self.memory._rawvals = (raw, voice)          # for key practice (the pitch before the key)
+                        if "mem.hold.0.w" in self.memory.a and n:     # the memory's hold head: the rests' pitch
+                            from .score_memory import hold_pitch
+                            self.memory._hold_cents = np.clip(hold_pitch(self.memory.a, raw[:n], voice[:n]) + shift,
+                                                        self.memory.low, self.memory.high)
                         for i in range(self._upto):
                             self.memory._reads.setdefault(i, (float(cents[i]), float(voice[i]), float(mass[i])))
                     self._stage = None

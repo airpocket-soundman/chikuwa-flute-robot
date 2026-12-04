@@ -149,6 +149,26 @@ def keyset_key(a, raw, voice):
     return float(a["mem.keyset.mid"]) - m + KEYSET_HALF * float((a["mem.keyset.rho2.w"] @ z + a["mem.keyset.rho2.b"])[0])
 
 
+def hold_pitch(a, raw, voice):
+    """The memory's hold head (scripts/yamabiko_hold_train.py, arrays ``mem.hold.*``): the recalled pitch carried
+    through the rests by a gated cell, the gate from the voice probability: h = g r + (1 - g) h, s = g + (1 - g) s,
+    held = h / s; before the first instant with s >= 0.5, that instant's."""
+    raw, p = np.asarray(raw, np.float64), np.clip(np.asarray(voice, np.float64), 1e-4, 1 - 1e-4)
+    x = np.stack([np.log(p / (1 - p)) / 4, p], 1)
+    z = np.tanh(x @ a["mem.hold.0.w"].T.astype(np.float64) + a["mem.hold.0.b"]) @ a["mem.hold.2.w"].T.astype(np.float64)
+    g = np.clip(1 / (1 + np.exp(-(z[:, 0] + float(a["mem.hold.2.b"][0])))), 1e-4, 1 - 1e-4)
+    held, h, s, first = np.empty_like(raw), 0.0, 0.0, None
+    for t in range(len(raw)):
+        h = g[t] * raw[t] + (1 - g[t]) * h
+        s = g[t] + (1 - g[t]) * s
+        held[t] = h / max(s, 1e-6)
+        if first is None and s >= .5:
+            first = t
+    if first is not None:
+        held[:first] = held[first]
+    return held
+
+
 KEY_LEVELS = (.01, .02, .03, .05, .075, .1, .15, .2, .25, .3, .4, .5, .6, .7, .75, .8, .85, .9, .925, .95, .97, .98, .99)
 
 
