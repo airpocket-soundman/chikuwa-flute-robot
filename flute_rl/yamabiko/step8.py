@@ -26,12 +26,18 @@ in the server and the firmware.
 
 For the simulator, ``tick(..., heard=(cents, valid))`` replaces the ear's hearing while playing (the simulator
 gives the pitch, not the sound, as scripts/yamabiko_compare_sim.py).
+
+``tick`` is still called every 10 ms.  Networks of a longer step (``nn.tick`` 2 in the actuator's file, a memory
+of ``mem.step_s`` 0.02: every 20 ms) run on every second call; the call between gives the same PWM and air, and
+a press on it is kept for the next.  The step counts below are in 10 ms steps and are turned into the networks'
+steps (the same stretches of time).
 """
 from __future__ import annotations
 
 import numpy as np
 
 from .ear_nn import decode
+from .features import looks, ticks
 from .residual_numpy import WithValve, runtime_for, sigmoid
 from .score_memory import MemoryRuntime
 
@@ -44,7 +50,7 @@ KEY_PRACTICE_MIN = 80.0                  # cents: key practice's smaller correct
 MAX_PLAY_STEPS = 60 * 100                # a listening longer than this is cut (a limit, as the plan's 60 s)
 
 
-def end_features(reads, u, mass_ref, n=None, ahead=None):
+def end_features(reads, u, mass_ref, n=None, ahead=None, end_look=END_LOOK, per_s=100):
     """The end network's input at play head ``u`` (memory instants): voice probability and the written mass
     (relative to the middle of the song) at ``u + END_LOOK`` (not before 0).  ``reads(i)`` -> (cents, prob, mass).
     With ``n`` (heads from step8p4 on): also how far the play head is from the end of the listening (in 1 s,
@@ -52,11 +58,11 @@ def end_features(reads, u, mass_ref, n=None, ahead=None):
     listening): a rest longer than the window inside a song looked like its end (step8p3 stopped a held-out
     song 5 s early)."""
     f = []
-    for o in END_LOOK:
+    for o in end_look:
         _, p, m = reads(max(u + o, 0))
         f += [p, m / mass_ref]
     if n is not None:
-        f += [float(np.clip((u - n) / 100.0, -5.0, 5.0)), float(ahead)]
+        f += [float(np.clip((u - n) / per_s, -5.0, 5.0)), float(ahead)]
     return np.array(f, np.float32)
 
 
@@ -73,13 +79,14 @@ class Recalled:
     memory only when first asked for.  Supports ``len`` and integer or list indexing, as the arrays it stands
     in for."""
 
-    def __init__(self, memory, listened, shift, field, adjust=0.0):
+    def __init__(self, memory, listened, shift, field, adjust=0.0, lead=LEAD_STEPS, tail=TAIL_STEPS):
         self.memory, self.n, self.shift, self.field = memory, listened, shift, field
+        self.lead, self.tail = lead, tail
         self.cache = memory_cache(memory)
         self.adjust = adjust                       # key practice: cents added to the memory's key (key2 memories)
 
     def __len__(self):
-        return LEAD_STEPS + self.n + TAIL_STEPS
+        return self.lead + self.n + self.tail
 
     def _last_voiced(self, i):
         """The instant whose pitch instant ``i`` plays: ``i`` in a note, the last note's in a rest (the first
@@ -106,7 +113,7 @@ class Recalled:
         return held[i]
 
     def _one(self, t):
-        u = int(t) - LEAD_STEPS
+        u = int(t) - self.lead
         i = min(max(u, 0), self.n - 1)
         if self.field == "cents":
             i = self._last_voiced(i)
@@ -148,6 +155,18 @@ class Step8:
         self.h = {k: np.asarray(v) for k, v in heads.items()}
         self.high = float(memory_arrays["mem.high"])
         self.max_cents_above = max_cents_above
+        # the networks' step in 10 ms steps: the actuator's, the valve's and the memory's must agree
+        k = int(actuator_arrays["nn.tick"]) if "nn.tick" in actuator_arrays else 1
+        kv = int(valve_arrays["valve.tick"]) if "valve.tick" in valve_arrays else 1
+        km = int(round(float(memory_arrays["mem.step_s"]) / .01)) if "mem.step_s" in memory_arrays else 1
+        if not k == kv == km:
+            raise ValueError(f"steps of 10 ms: actuator {k}, valve {kv}, memory {km}: they must agree")
+        self.k = k
+        self.lead, self.tail = ticks(LEAD_STEPS, k), ticks(TAIL_STEPS, k)
+        self.warm, self.homing = ticks(WARM_STEPS, k), -(-HOMING_STEPS // k)
+        self.end_look = looks(END_LOOK, k)
+        self.per_s = 100 // k                          # the networks' steps in a second
+        self.max_listen = MAX_PLAY_STEPS // k
         self.reset()
 
     @classmethod
@@ -167,6 +186,7 @@ class Step8:
         self.plays = 0              # plays of the song held (1 = the first)
         self.key_adjust = 0.0       # key practice: cents the key has been moved by, for the song held
         self.tau = 0
+        self._calls, self._press, self._last = 0, (0, 0), None     # networks of a longer step: the call between
 
     # ----- the two new small networks ----------------------------------------------------------------
     def conductor(self, button, double=0):
@@ -185,15 +205,28 @@ class Step8:
             n = self.memory.n
             if getattr(self, "_ahead", None) is None or len(self._ahead) != n + 1:
                 self._ahead = ahead_of([self.reads(i)[1] for i in range(n)])
-            j = min(max(u + max(END_LOOK) + 1, 0), n)
-            x = end_features(self.reads, u, self.mass_ref, n, self._ahead[j])
+            j = min(max(u + max(self.end_look) + 1, 0), n)
+            x = end_features(self.reads, u, self.mass_ref, n, self._ahead[j], self.end_look, self.per_s)
         else:
-            x = end_features(self.reads, u, self.mass_ref)
+            x = end_features(self.reads, u, self.mass_ref, end_look=self.end_look, per_s=self.per_s)
         y = np.maximum(self.h["s8.end.0.w"] @ x + self.h["s8.end.0.b"], 0.0)
         return float(sigmoid(self.h["s8.end.2.w"] @ y + self.h["s8.end.2.b"])[0])
 
     # ----- every 10 ms -----------------------------------------------------------------------------------
     def tick(self, frame, button=0, shift: float = 0.0, heard=None, double=0):
+        if self.k > 1:                                 # networks of a longer step: every k-th call runs them
+            self._press = (self._press[0] or button, self._press[1] or double)
+            self._calls += 1
+            if self._calls % self.k != 1 and self._last is not None:
+                return dict(self._last)
+            button, double = self._press
+            self._press = (0, 0)
+            out = self._tick(frame, button, shift, heard, double)
+            self._last = {k: v for k, v in out.items() if k not in ("heard", "target", "t")}
+            return out
+        return self._tick(frame, button, shift, heard, double)
+
+    def _tick(self, frame, button=0, shift: float = 0.0, heard=None, double=0):
         mode, fan = self.conductor(button, double)
         if mode != self.mode:
             self.end_p = 0.0
@@ -211,7 +244,7 @@ class Step8:
             (logits, v), code = self.ear._run(x)
             cents, p = decode(logits, v, self.ear.low_cents)
             if self.mode == LISTEN:
-                if self.memory.n < MAX_PLAY_STEPS:
+                if self.memory.n < self.max_listen:
                     self.memory.listen(code)
             elif heard is None:
                 heard = (cents, p >= self.ear.threshold)
@@ -239,8 +272,8 @@ class Step8:
             self.key_adjust += self._key_correction(shift)
         if not again:
             self.player = WithValve(runtime_for(dict(self.actuator_arrays)), dict(self.valve_arrays))
-        cents = Recalled(self.memory, n, shift, "cents", self.key_adjust)
-        voice = Recalled(self.memory, n, shift, "voice")
+        cents = Recalled(self.memory, n, shift, "cents", self.key_adjust, self.lead, self.tail)
+        voice = Recalled(self.memory, n, shift, "voice", lead=self.lead, tail=self.tail)
         # practice: the same song again keeps the actuator's record of the play before (step7_practice reads it)
         self.player.prepare(np.zeros(len(cents)), np.zeros(len(cents), bool), keep_song_memory=again)
         self.played = (id(self.memory), shift)
@@ -252,7 +285,7 @@ class Step8:
         # the reads the play will make (the song, its tail and what the end network looks past it), done ahead
         # in pieces while the fan spins up, as one convolution (one read per instant at 10 ms was too slow on the
         # UNO Q): the kernel in pieces, then the convolution, then the decoding in pieces.  Kept for the next play.
-        self._upto = n + 4 * TAIL_STEPS + max(END_LOOK) + 1
+        self._upto = n + 4 * self.tail + max(self.end_look) + 1
         if all(i in self.memory._reads for i in range(self._upto)):
             self._stage = None
         else:
@@ -261,7 +294,7 @@ class Step8:
             self._g, self._parts, self._next, self._raw = [], [], 0, []
             width = len(self.memory._V[0])
             self._cols = [slice(c, min(c + 16, width)) for c in range(0, width, 16)]   # the convolution in pieces
-            budget = max(1, WARM_STEPS - 40 - len(self._cols))
+            budget = max(1, self.warm - 40 // self.k - len(self._cols))
             self._lags_per_tick = max(1, -(-len(self._lags) // (budget // 3)))
             self._rows_per_tick = max(1, -(-self._upto // (2 * budget // 3)))
 
@@ -275,7 +308,7 @@ class Step8:
             return 0.0
         played = self.player.cents                      # the score of the play just ended (with its key)
         T = len(rec["err"])
-        u = np.arange(T) - LEAD_STEPS
+        u = np.arange(T) - self.lead
         i = np.clip(u, 0, self.memory.n - 1)
         inside = (u >= 0) & (u < self.memory.n)
         moved = rawvals[0][i] + self.memory._song_shift[1] + self.key_adjust
@@ -330,24 +363,24 @@ class Step8:
 
     def _play_step(self, heard):
         tau = self.tau; self.tau += 1
-        if tau < WARM_STEPS:
+        if tau < self.warm:
             self._prefetch()
             return {"pwm": 0.0, "valve": False}
         if self._stage is not None:                      # a short warm-up: the rest now
             self._prefetch(all_now=True)
         if self.mass_ref is None:
             self.mass_ref = max(self.reads(self._mid)[2], 1e-6)
-        if tau < WARM_STEPS + HOMING_STEPS:
+        if tau < self.warm + self.homing:
             return {"pwm": -1.0, "valve": False}
         if self.t > 0 and heard is not None:
             h, ok = heard
             ok = bool(ok) and np.isfinite(h) and h <= self.max_cents
             self.player.observe(h if ok else 0.0, ok)
         t = self.t
-        if t >= len(self.player.cents) + 4 * TAIL_STEPS:     # a limit, in case the end network never fires
+        if t >= len(self.player.cents) + 4 * self.tail:     # a limit, in case the end network never fires
             self.end_p = 1.0
             return {"pwm": 0.0, "valve": False, "end": 1.0, "t": t}
         pwm, valve = self.player.command(t)
-        self.end_p = self.end_net(t - LEAD_STEPS)
+        self.end_p = self.end_net(t - self.lead)
         self.t += 1
         return {"pwm": float(pwm), "valve": bool(valve), "end": self.end_p, "t": t}

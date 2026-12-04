@@ -34,11 +34,10 @@ from yamabiko_twin_finetune import load_twin, repeat, rigs_around, songs  # noqa
 class RuleValve(torch.nn.Module):
     """The step1 rule as a stand-in valve network: open when the score has a note now."""
 
-    config = ValveConfig(hidden=1)
-
-    def __init__(self, normalize):
+    def __init__(self, normalize, tick=1):
         super().__init__()
-        self.valve = ValveNN(normalize)
+        self.config = ValveConfig(hidden=1, tick=tick)
+        self.valve = ValveNN(normalize, ValveConfig(tick=tick))
 
     def features(self, *args):
         return self.valve.features(*args)
@@ -57,7 +56,7 @@ def travel_target(plant, twin, cents, voice, speed_share=.8, cap=40, min_leap=15
     one = type(twin)(**{k: (v[:1].expand(flat.numel()).clone() if torch.is_tensor(v) and v.dim() == 1 else v)
                         for k, v in vars(twin).items()})
     pos = plant.position_for_cents(flat, one).reshape(cents.shape)          # (B, T) stroke positions
-    speed = (twin.max_velocity_strokes_s[:1] * speed_share).item() * plant.config.dt   # strokes per step
+    speed = (twin.max_velocity_strokes_s[:1] * speed_share).item() * plant.config.dt * TICK   # strokes per step
     v = voice.cpu().numpy(); c = cents.cpu().numpy(); x = pos.detach().cpu().numpy()
     w = want.cpu().numpy()
     for b in range(v.shape[0]):
@@ -69,6 +68,14 @@ def travel_target(plant, twin, cents, voice, speed_share=.8, cap=40, min_leap=15
                 w[b, a:a + steps] = False
             last = a
     return torch.as_tensor(w, device=voice.device)
+
+
+TICK = 1      # 10 ms steps per network step (the actuator's)
+
+
+def at_tick(cents, voice):
+    """Every TICK-th step of 10 ms songs."""
+    return (cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()) if TICK > 1 else (cents, voice)
 
 
 def whistle_songs(rng, count, steps, device):
@@ -85,7 +92,7 @@ def whistle_songs(rng, count, steps, device):
             continue
         tc, tv = t
         cs.append(np.r_[tc, np.full(steps, tc[-1])][:steps]); vs.append(np.r_[tv, np.zeros(steps, bool)][:steps])
-    return (torch.tensor(np.stack(cs), device=device, dtype=torch.float32), torch.tensor(np.stack(vs), device=device))
+    return at_tick(torch.tensor(np.stack(cs), device=device, dtype=torch.float32), torch.tensor(np.stack(vs), device=device))
 
 
 def scores(emitted, sounding, cents, voice):
@@ -128,11 +135,14 @@ def main():
                                                plant, device).eval()
     for p in actuator.parameters():
         p.requires_grad_(False)
-    valve = ValveNN(plant.config.normalize, ValveConfig(twin_free=args.twin_free)).to(device)
+    global TICK
+    TICK = actuator.config.tick                        # the valve network runs with the actuator
+    args.cap = max(1, -(-args.cap // TICK))
+    valve = ValveNN(plant.config.normalize, ValveConfig(twin_free=args.twin_free, tick=TICK)).to(device)
     generator = torch.Generator(device).manual_seed(args.seed)
     eval_rigs = rigs_around(twin, 48, args.spread, torch.Generator(device).manual_seed(7777))
     eval_twin = repeat(twin, 48)
-    eval_cents, eval_voice = songs(np.random.default_rng(900), 48, 500, device, plant.config)
+    eval_cents, eval_voice = at_tick(*songs(np.random.default_rng(900), 48, 500, device, plant.config))
     whistle_cents, whistle_voice = whistle_songs(np.random.default_rng(901), 48, 500, device)
     batch_twin = repeat(twin, args.batch)
 
@@ -146,14 +156,14 @@ def main():
             out.update({prefix + k: x for k, x in scores(emitted, sounding, c, v).items()})
         return out
 
-    rule = evaluate(RuleValve(plant.config.normalize).to(device))
+    rule = evaluate(RuleValve(plant.config.normalize, TICK).to(device))
     print("rule  (open on the score's notes): " + json.dumps({k: round(v, 3) for k, v in rule.items()}), flush=True)
     best, history, started = None, [], time.time()
     optimizer = torch.optim.AdamW(valve.parameters(), lr=args.lr, weight_decay=1e-5)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.steps, eta_min=args.lr * .05)
     for step in range(1, args.steps + 1):
         rigs = rigs_around(twin, args.batch, args.spread, generator)
-        cents, voice = songs(rng, args.batch, args.song_steps, device, plant.config)
+        cents, voice = at_tick(*songs(rng, args.batch, args.song_steps, device, plant.config))
         if args.whistle_songs:
             k = int(round(args.batch * args.whistle_songs))
             wc, wv = whistle_songs(rng, k, args.song_steps, device)
@@ -165,7 +175,7 @@ def main():
             want = voice.to(air.dtype)
         else:
             want = (voice & ((emitted - cents).abs() < args.tol)).to(air.dtype)
-        d = plant.config.valve_delay_steps
+        d = -(-plant.config.valve_delay_steps // TICK)     # the air's delay in ticks
         loss = (F.binary_cross_entropy(air[:, d:].clamp(1e-5, 1 - 1e-5), want[:, d:])
                 + args.chatter * (cmd[:, 1:] - cmd[:, :-1]).abs().mean())
         optimizer.zero_grad(set_to_none=True); loss.backward()

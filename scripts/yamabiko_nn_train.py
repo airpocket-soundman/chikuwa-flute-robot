@@ -42,10 +42,20 @@ def teacher_play(teacher, plant, rigs, twin, cents, voice, generator):
     return result, heard, valid
 
 
+TICK = 1      # 10 ms steps per network step (--tick)
+
+
 def measure(result, cents, voice):
+    """(pitch error per step, mean |change of PWM| per 10 ms: a network every 20 ms counts half its change)."""
     error = result["pitch_cents"] - cents
-    tv = (result["pwm"][:, 1:] - result["pwm"][:, :-1]).abs().mean()
+    tv = (result["pwm"][:, 1:] - result["pwm"][:, :-1]).abs().mean() / TICK
     return error, tv
+
+
+def song_set(rng, batch, steps, device, config):
+    """``songs`` of ``steps`` 10 ms steps, at the network's tick (every TICK-th step)."""
+    cents, voice = songs(rng, batch, steps, device, config)
+    return (cents[:, ::TICK].contiguous(), voice[:, ::TICK].contiguous()) if TICK > 1 else (cents, voice)
 
 
 def valve_miss(result, voice):
@@ -137,6 +147,9 @@ def main():
     ap.add_argument("--song-steps", type=int, default=400)
     ap.add_argument("--lr", type=float, default=2e-3, help="(2e-3 with 128 rigs; it was 1e-3 with 32)")
     ap.add_argument("--eval-every", type=int, default=25)
+    ap.add_argument("--tick", type=int, default=None,
+                    help="10 ms steps per network step (2: every 20 ms; default: the --init network's, else 1); "
+                         "the plant stays at 10 ms, the command held for the tick")
     ap.add_argument("--seed", type=int, default=20261122)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); device = args.device
@@ -166,17 +179,23 @@ def main():
             upgrade.update(rig_memory=args.rig_memory)
             if args.rig_rate is not None:
                 upgrade.update(rig_rate=args.rig_rate)
+        if args.tick:
+            upgrade.update(tick=args.tick)
         model = NNTwinPerformer.from_checkpoint(torch.load(args.init, map_location=device, weights_only=False),
                                                 plant, device, **upgrade)
         args.imitate_steps = 0
     else:
         model = NNTwinPerformer(plant, NNConfig(positions=args.positions and not args.twin_free,
-                                                twin_free=args.twin_free)).to(device)
+                                                twin_free=args.twin_free, tick=args.tick or 1)).to(device)
+    global TICK
+    TICK = model.config.tick
+    if TICK > 1 and args.imitate_steps:
+        raise SystemExit("imitation needs a teacher at the network's tick: start from --init")
     generator = torch.Generator(device).manual_seed(args.seed)
     eval_rigs = rigs_around(twin, 48, args.spread, torch.Generator(device).manual_seed(7777))
     eval_twin = repeat(twin, 48)
-    lead = (120, 200) if model.config.self_home else None
-    eval_cents, eval_voice = with_lead(*songs(np.random.default_rng(900), 48, 500, device, plant.config),
+    lead = (120 // TICK, 200 // TICK) if model.config.self_home else None
+    eval_cents, eval_voice = with_lead(*song_set(np.random.default_rng(900), 48, 500, device, plant.config),
                                        np.random.default_rng(901), lead)
     batch_twin = repeat(twin, args.batch)
 
@@ -186,7 +205,7 @@ def main():
         for n, p_ in model.named_parameters():
             p_.requires_grad_(n.startswith("rigmem."))
     if rig_mode:                                     # different songs, one after another, on the same rigs
-        eval_sets = [with_lead(*songs(np.random.default_rng(900 + k), 48, 500, device, plant.config),
+        eval_sets = [with_lead(*song_set(np.random.default_rng(900 + k), 48, 500, device, plant.config),
                                np.random.default_rng(1900 + k), lead) for k in range(args.eval_plays)]
 
     def evaluate():
@@ -226,10 +245,13 @@ def main():
         return mae, float(tv), mae + 100 * args.smooth * float(tv) + 100 * args.valve_weight * miss
 
     evaluate.miss = 0.0
-    t_result, _, _ = teacher_play(teacher, plant, eval_rigs, eval_twin, eval_cents, eval_voice,
-                                  torch.Generator(device).manual_seed(0))
-    t_error, t_tv = measure(t_result, eval_cents, eval_voice)
-    teacher_eval = {"mae": float(t_error[eval_voice].abs().mean()), "dpwm": float(t_tv)}
+    if TICK == 1:
+        t_result, _, _ = teacher_play(teacher, plant, eval_rigs, eval_twin, eval_cents, eval_voice,
+                                      torch.Generator(device).manual_seed(0))
+        t_error, t_tv = measure(t_result, eval_cents, eval_voice)
+        teacher_eval = {"mae": float(t_error[eval_voice].abs().mean()), "dpwm": float(t_tv)}
+    else:                                            # the teacher plays every 10 ms: not comparable
+        teacher_eval = {"mae": float("nan"), "dpwm": float("nan")}
     print(f"teacher: MAE {teacher_eval['mae']:.1f} cents, mean |dPWM| {teacher_eval['dpwm']:.3f}", flush=True)
 
     history, started = [], time.time()
@@ -258,7 +280,7 @@ def main():
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.steps, eta_min=args.lr * .03)
     for step in range(1, args.steps + 1):
         rigs = rigs_around(twin, args.batch, args.spread, generator)
-        cents, voice = with_lead(*songs(rng, args.batch, args.song_steps, device, plant.config), rng, lead)
+        cents, voice = with_lead(*song_set(rng, args.batch, args.song_steps, device, plant.config), rng, lead)
         if rig_mode:                                   # different songs on the same rigs, the rig memory kept
             rig, loss, weights = None, 0.0, np.linspace(.3, 1.0, args.songs_per_rig)
             answer = model.rig_answer(rigs, batch_twin)
@@ -278,7 +300,7 @@ def main():
                 if args.rig_aux:
                     answer = model.rig_answer(rigs, batch_twin)
                     loss = loss + args.rig_aux * F.mse_loss(model.rig_aux(rig), answer)
-                cents, voice = with_lead(*songs(rng, args.batch, args.song_steps, device, plant.config), rng, lead)
+                cents, voice = with_lead(*song_set(rng, args.batch, args.song_steps, device, plant.config), rng, lead)
             loss = loss / float(weights.sum())
         song, weights = None, (np.linspace(.3, 1.0, args.plays) if args.plays > 1 else np.ones(1))
         if rig_mode:

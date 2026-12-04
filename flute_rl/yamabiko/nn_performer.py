@@ -23,7 +23,7 @@ from torch import nn
 
 from .adaptive_memory import AdaptiveMemoryConfig, Writer
 from .deterministic_pipeline import EncoderlessDeterministicPerformer
-from .features import PREV_LOOK, SONG_LOOKAHEAD, WINDOW
+from .features import PREV_LOOK, SONG_LOOKAHEAD, WINDOW, looks
 from .physical_plant import AudibleListener, DifferentiableMotorFlute
 
 # what the rig memory holds (step7, as rapid motor adaptation): the rig against the twin, each -1..1
@@ -60,6 +60,21 @@ class NNConfig:
     # while playing from what was heard against the target; it carries the rig's quirks into the next song
     rig_memory: int = 0
     rig_rate: float = .02
+    # the network runs every ``tick`` steps of the rig (10 ms each): 2 = every 20 ms, its command held for both
+    # steps and what was heard at the end of them read back; the look-aheads cover the same time in ticks
+    tick: int = 1
+
+    @property
+    def window(self):
+        return looks(WINDOW, self.tick)
+
+    @property
+    def prev_look(self):
+        return looks(PREV_LOOK, self.tick)
+
+    @property
+    def song_lookahead(self):
+        return looks(SONG_LOOKAHEAD, self.tick)
 
     @property
     def features(self) -> int:
@@ -67,16 +82,16 @@ class NNConfig:
 
     def layout(self) -> list:
         """The names of the inputs, in order (checkpoints with another layout are mapped by name)."""
-        names = [f"cents+{k}" for k in WINDOW] + [f"voice+{k}" for k in WINDOW] + ["heard", "valid", "gap", "prev_pwm"]
+        names = [f"cents#{i}" for i in range(len(WINDOW))] + [f"voice#{i}" for i in range(len(WINDOW))] + ["heard", "valid", "gap", "prev_pwm"]
         if not self.twin_free:
             names += ["twin_position", "twin_velocity"]
         names.append("voice_now")
         if self.positions and not self.twin_free:
             names += ["aim_position", "heard_position"]
-        names += [f"song{k}.{i}" for k in SONG_LOOKAHEAD for i in range(self.song_slot)]
+        names += [f"song#{j}.{i}" for j in range(len(SONG_LOOKAHEAD)) for i in range(self.song_slot)]
         if self.prev_play:
-            names += ([f"prev_err+{k}" for k in PREV_LOOK] + [f"prev_valid+{k}" for k in PREV_LOOK]
-                      + [f"prev_pwm+{k}" for k in PREV_LOOK] + ["has_prev"])
+            names += ([f"prev_err#{i}" for i in range(len(PREV_LOOK))] + [f"prev_valid#{i}" for i in range(len(PREV_LOOK))]
+                      + [f"prev_pwm#{i}" for i in range(len(PREV_LOOK))] + ["has_prev"])
         if self.current:
             names.append("current")
         names += [f"rig{i}" for i in range(self.rig_memory)]
@@ -107,7 +122,7 @@ class NNTwinPerformer(nn.Module):
                  rig=None):
         normalize = self.plant.config.normalize
         steps = cents.shape[1]
-        ids = [min(t + k, steps - 1) for k in WINDOW]
+        ids = [min(t + k, steps - 1) for k in self.config.window]
         dtype = cents.dtype
         heard_n = torch.where(valid, normalize(heard), torch.zeros_like(heard))
         gap = torch.where(valid, normalize(cents[:, t]) - heard_n, torch.zeros_like(heard))
@@ -120,9 +135,9 @@ class NNTwinPerformer(nn.Module):
             at = torch.where(valid, self.plant.position_for_cents(heard, twin), torch.zeros_like(heard))
             parts.append(torch.stack([aim, at], 1))
         if self.config.song_slot:
-            parts.append(torch.cat([song[min(t + k, steps - 1)] for k in SONG_LOOKAHEAD], 1))
+            parts.append(torch.cat([song[min(t + k, steps - 1)] for k in self.config.song_lookahead], 1))
         if self.config.prev_play:
-            look = [min(t + k, steps - 1) for k in PREV_LOOK]
+            look = [min(t + k, steps - 1) for k in self.config.prev_look]
             parts += [song["err"][:, look], song["valid"][:, look], song["pwm"][:, look], song["has"][:, None]]
         if self.config.current:
             parts.append((prev_pwm.abs() if current is None else current)[:, None])
@@ -219,23 +234,29 @@ class NNTwinPerformer(nn.Module):
         for t in range(steps):
             x = self.features(cents, voice, t, heard, valid, pwm, estimate, twin, song, current, rig)
             pwm, logit, fast = self.act_all(x, fast)
-            state = plant.step(state, pwm, parameters)
-            estimate = self.motor.step(estimate, pwm, twin)
-            # the motor current: what the command drives, nothing once an end switch has cut it
-            at_end = ((state.position <= 0) & (pwm < 0)) | ((state.position >= 1) & (pwm > 0))
-            current = torch.where(at_end, torch.zeros_like(pwm), pwm.abs())
+            emitted_sum, opened_sum = 0.0, 0.0
+            for _ in range(cfg.tick):                                     # the rig's 10 ms steps of this tick
+                state = plant.step(state, pwm, parameters)
+                estimate = self.motor.step(estimate, pwm, twin)
+                # the motor current: what the command drives, nothing once an end switch has cut it
+                at_end = ((state.position <= 0) & (pwm < 0)) | ((state.position >= 1) & (pwm > 0))
+                current = torch.where(at_end, torch.zeros_like(pwm), pwm.abs())
+                if cfg.valve:
+                    valve_queue.append(torch.sigmoid(logit))
+                    opened = valve_queue.pop(0)                           # the air follows a few steps late
+                    opened_sum = opened_sum + opened
+                    valve_now = (opened >= .5).to(dtype)
+                else:
+                    valve_now = voice[:, t].to(dtype)
+                emitted, sounding = plant.flute(state, valve_now, parameters)
+                emitted_sum = emitted_sum + emitted
+                heard, valid, heard_state = listener.step(emitted, sounding, parameters, heard_state, generator)
+                if plant.config.motor_masking > 0:
+                    lost = torch.rand(valid.shape, generator=generator, device=device) < plant.config.motor_masking
+                    valid = valid & ~((pwm.abs() > band) & lost)
             if cfg.valve:
-                valve_queue.append(torch.sigmoid(logit))
-                opened = valve_queue.pop(0)                               # the air follows a few steps late
-                valve_soft.append(opened)
-                valve_now = (opened >= .5).to(dtype)
-            else:
-                valve_now = voice[:, t].to(dtype)
-            emitted, sounding = plant.flute(state, valve_now, parameters)
-            heard, valid, heard_state = listener.step(emitted, sounding, parameters, heard_state, generator)
-            if plant.config.motor_masking > 0:
-                lost = torch.rand(valid.shape, generator=generator, device=device) < plant.config.motor_masking
-                valid = valid & ~((pwm.abs() > band) & lost)
+                valve_soft.append(opened_sum / cfg.tick)
+            emitted = emitted_sum / cfg.tick if cfg.tick > 1 else emitted   # the pitch over the tick
             if self.config.song_slot:
                 self.write(song, cents, voice, t, heard, valid, estimate, pwm, fast)
             if cfg.rig_memory and rig_write:

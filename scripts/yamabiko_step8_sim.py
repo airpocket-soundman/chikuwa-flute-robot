@@ -115,6 +115,7 @@ def episode(step8, frames, rig, room_rng, plays=1):
             for _ in range(30):                                # idle, then the double press
                 s8.tick(room_rng.normal(0, 3e-4, FRAME))
         emitted, heard, end_at, s8_last_t = {}, None, None, 0
+        cur, sub = None, 0                     # networks of a longer step: the 10 ms steps of their step t
         for k in range(WARM_STEPS + HOMING_STEPS + 60 * 100):
             press = k == 0
             out = s8.tick(None, button=1 if press and p == 0 else 0, double=1 if press and p else 0, heard=heard)
@@ -123,9 +124,13 @@ def episode(step8, frames, rig, room_rng, plays=1):
                 break
             c, sounding, h, valid = rig.step(out["pwm"], out["valve"])
             heard = (h, valid)
-            if "t" in out:
-                emitted[out["t"]] = c
-                s8_last_t = out["t"]
+            if "t" in out:                     # the pitch per 10 ms step, as the score (t * k + the call between)
+                cur, sub = out["t"], 0
+                emitted[cur * s8.k] = c
+                s8_last_t = cur * s8.k
+            elif cur is not None and sub + 1 < s8.k:
+                sub += 1
+                emitted[cur * s8.k + sub] = c
             elif k >= WARM_STEPS + HOMING_STEPS:
                 s8_last_t = k
         t_max = max(emitted) + 1 if emitted else 0
@@ -169,7 +174,7 @@ def main():
         for i, f in enumerate(frames):
             listened.tick(f, button=1 if i == 0 else 0)
         mem = listened.memory
-        rec = np.array([mem.recall(i) for i in range(mem.n)])
+        rec = np.repeat(np.array([mem.recall(i) for i in range(mem.n)]), step8.k, 0)   # in 10 ms steps
         arr_c, arr_v = framed(rec[:, 0], rec[:, 1] >= .5)
         seed = 900 + len(rows)
         for r, rig in enumerate(rigs_around(constants, twin, args.rigs, seed=seed)):

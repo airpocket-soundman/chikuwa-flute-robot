@@ -67,6 +67,7 @@ class MemoryConfig:
     key2_bins: int = 0           # the key read again from the recalled song's pitch histogram (mem_14 on)
     key_pct: float = 0.0         # > 0: key2 replaced by the rule's own sum on the recalled song (mem_18 on):
                                  # the instants with voice >= key_pct, their 2nd and 98th percentile
+    step_s: float = STEP_S       # time between two instants written (0.02: a memory of 20 ms steps)
 
 
 KEY_MID, KEY_HALF = -1300.0, 1300.0      # the shift's scale: whistles sit above the flute (shift -2600 .. 0)
@@ -104,9 +105,9 @@ def frequencies(config: MemoryConfig) -> np.ndarray:
     return np.random.default_rng(config.seed).uniform(0.0, config.max_hz, config.keys)
 
 
-def position_code(steps: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+def position_code(steps: np.ndarray, freqs: np.ndarray, step_s: float = STEP_S) -> np.ndarray:
     """(len(steps), 2 * keys) unit-length codes of the instants ``steps`` (10 ms each)."""
-    angle = 2 * np.pi * np.asarray(steps, np.float64)[:, None] * STEP_S * freqs[None]
+    angle = 2 * np.pi * np.asarray(steps, np.float64)[:, None] * step_s * freqs[None]
     return (np.concatenate([np.cos(angle), np.sin(angle)], 1) / np.sqrt(len(freqs))).astype(np.float32)
 
 
@@ -181,7 +182,7 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
                                           nn.ReLU(), nn.Linear(128, 1))
 
         def code(self, steps):
-            angle = 2 * torch.pi * steps[:, None].float() * STEP_S * self.freqs[None]
+            angle = 2 * torch.pi * steps[:, None].float() * self.config.step_s * self.freqs[None]
             return torch.cat([torch.cos(angle), torch.sin(angle)], 1) / len(self.freqs) ** .5
 
         def write(self, ear, mask):
@@ -261,6 +262,7 @@ def export(model) -> dict:
     a["mem.hist_fixed"] = np.array(int(model.config.hist_fixed))
     a["mem.key2_bins"] = np.array(model.config.key2_bins)
     a["mem.key_pct"] = np.array(model.config.key_pct)
+    a["mem.step_s"] = np.array(model.config.step_s)              # old files: 0.01
     parts = ("enc", "gen", "dec") + (("key",) if model.config.key_head else ()) + (("key2",) if model.config.key2_bins else ())
     for part in parts:
         name = "keysong" if part == "key2" else part          # not "key2<i>": the key head's layers are key0, key2, ...
@@ -284,13 +286,14 @@ class MemoryRuntime:
     def __init__(self, arrays):
         self.a = {k: np.asarray(v) for k, v in arrays.items()}
         self.freqs = self.a["mem.freqs"]
+        self.step_s = float(self.a["mem.step_s"]) if "mem.step_s" in self.a else STEP_S
         self.low, self.high = float(self.a["mem.low"]), float(self.a["mem.high"])
         value = self.a[self._last("enc") + ".w"].shape[0]
         self._W = np.zeros((value + 1, 2 * len(self.freqs)), np.float32)
         self._V = []                                     # every value written (v_s with its 1), in order
         self._in_W = 0                                   # how many of them W holds
         # the position code turns by a fixed angle every step: keep it as phasors and rotate them
-        self.turn = np.exp(2j * np.pi * self.freqs * STEP_S)
+        self.turn = np.exp(2j * np.pi * self.freqs * self.step_s)
         self.phasor = np.ones(len(self.freqs), np.complex128)
         self.scale = 1 / np.sqrt(len(self.freqs))
         self.beta = float(self.a["mem.beta"]) if "mem.beta" in self.a else None
@@ -330,7 +333,7 @@ class MemoryRuntime:
         """The written matrix sum_s v_s k_s^T (made from the values kept, as far as it is behind)."""
         if self._in_W < len(self._V):
             steps = np.arange(self._in_W, len(self._V))
-            self._W += np.stack(self._V[self._in_W:]).T @ position_code(steps, self.freqs)
+            self._W += np.stack(self._V[self._in_W:]).T @ position_code(steps, self.freqs, self.step_s)
             self._in_W = len(self._V)
         return self._W
 
@@ -372,7 +375,7 @@ class MemoryRuntime:
         """(target cents, voice probability, mass): ``mass`` is how much was written around ``step`` (the last
         row of W read back), about the same inside the listening and near 0 past its end (step8's end)."""
         self._flush()
-        return self._decode(self.W @ position_code(np.array([step]), self.freqs)[0])
+        return self._decode(self.W @ position_code(np.array([step]), self.freqs, self.step_s)[0])
 
     def kernel(self, lags):
         """g(d) for the differences ``lags`` (consecutive is fastest): the position codes' dot product."""
@@ -381,9 +384,9 @@ class MemoryRuntime:
             return np.zeros(0)
         first = int(lags[0])
         if np.array_equal(lags, np.arange(first, first + len(lags))):
-            z = np.exp(2j * np.pi * self.freqs * STEP_S * first) * self.turn ** np.arange(len(lags))[:, None]
+            z = np.exp(2j * np.pi * self.freqs * self.step_s * first) * self.turn ** np.arange(len(lags))[:, None]
             return z.real.sum(1) / len(self.freqs)
-        return np.cos(2 * np.pi * lags[:, None] * STEP_S * self.freqs[None]).sum(1) / len(self.freqs)
+        return np.cos(2 * np.pi * lags[:, None] * self.step_s * self.freqs[None]).sum(1) / len(self.freqs)
 
     def kernel_lags(self, steps_to):
         """The differences t - s the reads of instants 0 .. steps_to - 1 need (as ``reads_from_kernel`` wants)."""
@@ -480,10 +483,10 @@ class MemoryRuntime:
         first = int(steps.min())
         span = int(steps.max()) - first + 1
         if span <= 4 * len(steps):                       # turn the phasors from the first instant
-            z = np.exp(2j * np.pi * self.freqs * STEP_S * first) * self.turn ** np.arange(span)[:, None]
+            z = np.exp(2j * np.pi * self.freqs * self.step_s * first) * self.turn ** np.arange(span)[:, None]
             codes = (np.concatenate([z.real, z.imag], 1) * self.scale).astype(np.float32)[steps - first]
         else:
-            codes = position_code(steps, self.freqs)
+            codes = position_code(steps, self.freqs, self.step_s)
         r = codes @ self.W.T
         return [self._decode(row) for row in r]
 

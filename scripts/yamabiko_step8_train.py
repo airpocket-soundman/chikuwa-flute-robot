@@ -28,8 +28,12 @@ from torch import nn
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts"))
 from flute_rl.yamabiko.score_memory import MemoryConfig, torch_model  # noqa: E402
-from flute_rl.yamabiko.step8 import END_LOOK, TAIL_STEPS, ahead_of  # noqa: E402
-from yamabiko_memory_train import load_ear, make, real_items  # noqa: E402
+from flute_rl.yamabiko.features import looks, ticks  # noqa: E402
+from flute_rl.yamabiko.step8 import END_LOOK as END_LOOK_10MS, TAIL_STEPS as TAIL_10MS, ahead_of  # noqa: E402
+from yamabiko_memory_train import at_tick, load_ear, make, real_items  # noqa: E402
+
+# the end network's look and the tail in the memory's steps (set from the memory in main: 10 or 20 ms)
+TICK, END_LOOK, TAIL_STEPS, PER_S = 1, END_LOOK_10MS, TAIL_10MS, 100
 
 FAN = .8
 
@@ -116,9 +120,10 @@ def train_conductor(device, steps=4000):
     return model, {"mode_accuracy": acc, "fan_max_error": fan_err}
 
 
-def memory_reads(memory, items, device, extra=300):
+def memory_reads(memory, items, device, extra=None):
     """Per item: (prob, mass) read at every instant 0 .. n + extra, the n listened, the last voiced instant."""
     out = []
+    extra = 300 // TICK if extra is None else extra
     with torch.no_grad():
         for c, _, v in items:
             n = len(c)
@@ -138,7 +143,7 @@ def end_x(prob, mass, n, u, listened):
     x = np.concatenate([np.stack([prob[np.maximum(u + o, 0)], mass[np.maximum(u + o, 0)] / ref], 1) for o in END_LOOK], 1)
     if listened:
         ahead = ahead_of(prob[:n])[np.clip(u + max(END_LOOK) + 1, 0, n)]
-        x = np.concatenate([x, np.clip((u - n) / 100.0, -5, 5)[:, None], ahead[:, None]], 1)
+        x = np.concatenate([x, np.clip((u - n) / PER_S, -5, 5)[:, None], ahead[:, None]], 1)
     return x
 
 
@@ -147,7 +152,7 @@ def end_data(reads, rng, per_song=200, listened=True):
     for prob, mass, n, last in reads:
         boundary = last + 1 + TAIL_STEPS
         # many instants near the boundary, some anywhere, and some in the song's longest rest
-        u = np.r_[rng.integers(0, n + 250, per_song // 2), boundary + rng.integers(-80, 80, per_song // 2)]
+        u = np.r_[rng.integers(0, n + 250 // TICK, per_song // 2), boundary + rng.integers(-80 // TICK, 80 // TICK, per_song // 2)]
         u = np.clip(u, 0, len(prob) - max(END_LOOK) - 1)
         x = end_x(prob, mass, n, u, listened)
         xs.append(x); ys.append((u >= boundary).astype(np.float32))
@@ -165,7 +170,7 @@ def end_timing(end, reads, device):
             p = torch.sigmoid(end(torch.tensor(x, device=device)))[:, 0].cpu().numpy()
             fired = np.flatnonzero(p >= .5)
             at = fired[0] if len(fired) else len(u)
-            err.append((at - (last + 1 + TAIL_STEPS)) / 100)
+            err.append((at - (last + 1 + TAIL_STEPS)) / PER_S)
     err = np.array(err)
     return {"mean_s": float(err.mean()), "abs_mean_s": float(np.abs(err).mean()),
             "early_over_0.3s": float(np.mean(err < -.3)), "late_over_0.5s": float(np.mean(err > .5)), "songs": len(err)}
@@ -190,13 +195,16 @@ def main():
     ck = torch.load(args.memory, map_location=dev, weights_only=False)
     memory = torch_model(MemoryConfig(**ck["config"])).to(dev).eval()
     memory.load_state_dict(ck["state_dict"])
+    global TICK, END_LOOK, TAIL_STEPS, PER_S
+    TICK = int(round(memory.config.step_s / .01))       # the memory's step (step8 runs every network at it)
+    END_LOOK, TAIL_STEPS, PER_S = looks(END_LOOK_10MS, TICK), ticks(TAIL_10MS, TICK), 100 // TICK
     ear = load_ear(args.ear, dev)
-    train = make(np.random.default_rng(21), args.songs, (3.0, 20.0), ear, memory.config, dev)
-    test = make(np.random.default_rng(22), 64, (3.0, 20.0), ear, memory.config, dev)
+    train = at_tick(make(np.random.default_rng(21), args.songs, (3.0, 20.0), ear, memory.config, dev), TICK)
+    test = at_tick(make(np.random.default_rng(22), 64, (3.0, 20.0), ear, memory.config, dev), TICK)
     real_test = []
     if args.real:
         real_train, real_test = real_items(args.real, args.real_holdout, ear, memory.config, dev, np.random.default_rng(23), crops=4)
-        train += real_train
+        train += at_tick(real_train, TICK); real_test = at_tick(real_test, TICK)
     rng = np.random.default_rng(5)
     x, y = end_data(memory_reads(memory, train, dev), rng)
     print(f"end data: {len(y)} instants from {len(train)} songs  {time.time() - started:.0f}s", flush=True)

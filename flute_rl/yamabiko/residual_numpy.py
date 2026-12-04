@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 
-from .features import PITCH_CENTER, PITCH_SCALE, SONG_LOOKAHEAD, WINDOW
+from .features import PITCH_CENTER, PITCH_SCALE, PREV_LOOK, SONG_LOOKAHEAD, WINDOW, looks
 
 A4 = 440.0
 SPAN = 6
@@ -261,6 +261,7 @@ def export_nn(model, twin, row=0):
     arrays["nn.flags"] = np.array([model.config.valve, model.config.current, model.config.self_home], np.float64)
     arrays["nn.inputs"] = np.array([model.config.positions, model.config.twin_free], np.float64)
     arrays["nn.prev_play"] = np.array(int(model.config.prev_play))
+    arrays["nn.tick"] = np.array(int(model.config.tick))          # 10 ms steps per network step (old files: 1)
     if model.config.rig_memory:
         for index, layer in enumerate(model.rigmem.candidate):
             if hasattr(layer, "weight"):
@@ -295,6 +296,10 @@ class NNRuntime(Runtime):
         self.nn_rig, self.nn_rig_rate = ((int(self.a["nn.rig"][0]), float(self.a["nn.rig"][1])) if "nn.rig" in self.a
                                          else (0, 0.0))
         self.rig = np.zeros(self.nn_rig, np.float32)
+        # the network's step in 10 ms steps (2: every 20 ms); ``cents``/``voice`` and ``t`` count its steps
+        self.tick = int(self.a["nn.tick"]) if "nn.tick" in self.a else 1
+        self.window, self.prev_look = looks(WINDOW, self.tick), looks(PREV_LOOK, self.tick)
+        self.song_look = looks(SONG_LOOKAHEAD, self.tick)
 
     def prepare(self, cents, voice, keep_song_memory=True):
         self.cents = np.asarray(cents, np.float64); self.voice = np.asarray(voice, bool)
@@ -314,7 +319,7 @@ class NNRuntime(Runtime):
 
     def command(self, t):
         steps = len(self.cents)
-        ids = [min(t + k, steps - 1) for k in WINDOW]
+        ids = [min(t + k, steps - 1) for k in self.window]
         heard_n = (self.heard - self.center) / self.scale if self.valid else 0.0
         gap = ((self.cents[t] - self.center) / self.scale - heard_n) if self.valid else 0.0
         now = [heard_n, float(self.valid), gap, self.pwm] + ([] if self.nn_twin_free else [self.position, self.velocity])
@@ -322,7 +327,7 @@ class NNRuntime(Runtime):
                             now + [float(self.voice[t])]]
                            + ([[self.position_for(self.cents[t]),
                                 self.position_for(self.heard) if self.valid else 0.0]] if self.nn_positions else [])
-                           + ([self.song[[min(t + k, steps - 1) for k in SONG_LOOKAHEAD]].reshape(-1)] if self.nn_slot else [])
+                           + ([self.song[[min(t + k, steps - 1) for k in self.song_look]].reshape(-1)] if self.nn_slot else [])
                            + (self._prev_features(t) if self.nn_prev else [])
                            + ([[self.current]] if self.nn_current else [])
                            + ([self.rig] if self.nn_rig else [])
@@ -336,7 +341,8 @@ class NNRuntime(Runtime):
         y = silu(self.a["nn.head.0.w"] @ self.fast + self.a["nn.head.0.b"])
         out = self.a["nn.head.2.w"] @ y + self.a["nn.head.2.b"]
         self.pwm = float(np.tanh(out[0]))
-        self.model_step(self.pwm)
+        for _ in range(self.tick):                # the twin's motor model runs in 10 ms steps
+            self.model_step(self.pwm)
         self._t = t
         valve = bool(out[1] >= 0.0) if self.nn_valve else bool(self.voice[t])     # sigmoid >= .5
         self.current = abs(self.pwm)              # until observe() hears the real one
@@ -357,9 +363,8 @@ class NNRuntime(Runtime):
         self.rig = (self.rig + rate * (proposal - self.rig)).astype(np.float32)
 
     def _prev_features(self, t):
-        from .features import PREV_LOOK
         steps = len(self.cents)
-        look = [min(t + k, steps - 1) for k in PREV_LOOK]
+        look = [min(t + k, steps - 1) for k in self.prev_look]
         return [self.prev["err"][look], self.prev["valid"][look], self.prev["pwm"][look], [self.prev_has]]
 
     def observe(self, heard, valid, current=None):
@@ -416,6 +421,7 @@ def export_valve(model):
                    "valve.cell.b_hh": model.cell.bias_hh.detach().cpu().numpy().astype(np.float32)})
     arrays.update(_linear("valve.out", model.out))
     arrays["valve.twin_free"] = np.array(int(model.config.twin_free))
+    arrays["valve.tick"] = np.array(int(getattr(model.config, "tick", 1)))
     return arrays
 
 
@@ -429,6 +435,10 @@ class WithValve:
         self.hidden = self.v["valve.cell.w_hh"].shape[1]
         self.self_home = getattr(actuator, "self_home", False)
         self.twin_free = bool(self.v.get("valve.twin_free", 0))
+        self.tick = int(self.v["valve.tick"]) if "valve.tick" in self.v else 1
+        if self.tick != getattr(actuator, "tick", 1):
+            raise ValueError(f"the valve network runs every {self.tick} steps, the actuator every {getattr(actuator, 'tick', 1)}")
+        self.window = looks(WINDOW, self.tick)
 
     def cents_at(self, position):
         return self.act.cents_at(position)
@@ -445,7 +455,7 @@ class WithValve:
         pwm, _ = self.act.command(t)
         a = self.act
         steps = len(self.cents)
-        ids = [min(t + k, steps - 1) for k in WINDOW]
+        ids = [min(t + k, steps - 1) for k in self.window]
         heard_n = (self.heard - a.center) / a.scale if self.valid else 0.0
         gap = ((self.cents[t] - a.center) / a.scale - heard_n) if self.valid else 0.0
         x = np.concatenate([(self.cents[ids] - a.center) / a.scale, self.voice[ids].astype(np.float64),

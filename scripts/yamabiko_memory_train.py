@@ -140,6 +140,19 @@ def real_items(folders, holdout, ear, config, device, rng, crops=8, seconds=(4.0
     return train, test
 
 
+def at_tick(items, tick):
+    """Items of 10 ms steps as a memory of ``tick`` steps hears them: every tick-th 20 ms frame (the frames end
+    at 320 + 160 * tick * j samples) and the teacher at the same instants."""
+    if tick == 1:
+        return items
+    out = []
+    for c, t, v in items:
+        t2 = t[::tick].clone()
+        t2.shift = getattr(t, "shift", 0.0)
+        out.append((c[::tick].contiguous(), t2, v[::tick].contiguous()))
+    return out
+
+
 def batch(items, device):
     L = max(len(c) for c, _, _ in items)
     B = len(items)
@@ -283,6 +296,10 @@ def main():
     ap.add_argument("--max-seconds", type=float, default=20.0, help="longest synthetic song to learn from (step8 listens up to 60 s)")
     ap.add_argument("--voice-weight", type=float, default=1.0, help="weight of the voice (sound or rest) loss")
     ap.add_argument("--key-pct", type=float, default=None, help="set MemoryConfig.key_pct (0.8 for the rule's sum)")
+    ap.add_argument("--tick", type=int, default=None,
+                    help="10 ms steps per instant written (2: a memory of 20 ms steps; default: --init's, else 1)")
+    ap.add_argument("--trim-keys", type=int, default=None,
+                    help="with --init: keep only the first this many frequencies (the same draw, fewer of them)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
@@ -294,6 +311,11 @@ def main():
         config = MemoryConfig(**init["config"])
     if args.key_pct is not None:
         config = dataclasses.replace(config, key_pct=args.key_pct)
+    if args.tick:
+        config = dataclasses.replace(config, step_s=.01 * args.tick)
+    if args.trim_keys:
+        config = dataclasses.replace(config, keys=args.trim_keys)
+    tick = int(round(config.step_s / .01))
     ear = load_ear(args.ear, dev)
     started = time.time()
     train = make(np.random.default_rng(args.seed), args.songs, (3.0, args.max_seconds), ear, config, dev)
@@ -303,12 +325,19 @@ def main():
                              if args.real else ([], []))
     extra_train, extra_test = (real_items(args.extra, ["_test"], ear, config, dev, np.random.default_rng(args.seed + 9),
                                           crops=args.extra_crops) if args.extra else ([], []))
-    print(f"data: {len(train)} songs, {sum(len(c) for c, _, _ in train) / 6000:.0f} min; real {len(real_train)} songs "
+    train, real_train, real_test = at_tick(train, tick), at_tick(real_train, tick), at_tick(real_test, tick)
+    extra_train, extra_test = at_tick(extra_train, tick), at_tick(extra_test, tick)
+    tests = {s_: at_tick(items, tick) for s_, items in tests.items()}
+    print(f"data: {len(train)} songs, {sum(len(c) for c, _, _ in train) * tick / 6000:.0f} min; real {len(real_train)} songs "
           f"for training, {len(real_test)} held out; extra {len(extra_train)} / {len(extra_test)}  "
           f"{time.time() - started:.0f}s", flush=True)
     model = torch_model(config).to(dev)
     if init:
-        model.load_state_dict(init["state_dict"])
+        state = dict(init["state_dict"])
+        if state["freqs"].shape[0] > config.keys:                  # --trim-keys: the first ones of the same draw
+            state["freqs"] = state["freqs"][:config.keys]
+            assert torch.allclose(state["freqs"].to(model.freqs.device), model.freqs), "the frequencies are another draw"
+        model.load_state_dict(state)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.steps)
     rng = np.random.default_rng(args.seed + 1)
@@ -350,6 +379,7 @@ def main():
     report = {"config": vars(args), "by_length": {f"{s}s": scores(model, items, dev) for s, items in tests.items()}}
     if args.demo:
         items, names = demo_items(args.demo, ear, config, dev)
+        items = at_tick(items, tick)
         report["demo"] = {n: scores(model, [it], dev) for n, it in zip(names, items)}
     if real_test:
         report["real_holdout"] = scores(model, real_test, dev)
