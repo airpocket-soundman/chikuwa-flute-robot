@@ -39,13 +39,17 @@ def main():
                          "group's mean return (paired comparison) instead of a running mean")
     ap.add_argument("--lr", type=float, default=.02)
     ap.add_argument("--entropy", type=float, default=.01)
+    ap.add_argument("--init", default="", help="continue from this L2 network (reg.pt of an earlier run)")
+    ap.add_argument("--first-round", type=int, default=0, help="round number to start from (the L2 part's seeds)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0)
+    if args.init:
+        reg.net.load_state_dict(torch.load(args.init))
     baseline, log, t0, seed = None, [], time.time(), args.first_seed
-    for r in range(args.rounds):
+    for r in range(args.first_round, args.first_round + args.rounds):
         net = out / "reg.pt"
         torch.save(reg.net.state_dict(), net)
         torch.save(reg.net.state_dict(), out / f"reg_r{r:02d}.pt")
