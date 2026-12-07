@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import sys
 import time
@@ -77,6 +78,9 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--interval", type=int, default=25, help="l2: training steps between the regulator's decisions")
+    ap.add_argument("--l2-init", default="", help="l2/l2p: start the L2 part from this network (grown across runs)")
+    ap.add_argument("--l2-seed", type=int, default=-1, help="l2/l2p: seed of the L2 part's own choices (default --seed)")
+    ap.add_argument("--l2-fixed", action="store_true", help="l2/l2p: the L2 part does not learn within the run")
     ap.add_argument("--eager", action="store_true", help="no CUDA graph (slow; for checking)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -150,7 +154,9 @@ def main():
                     log("finetune", s + 1, played)
     elif args.mode in ("l2", "l2p"):
         from flute_rl.yamabiko.lab_l2 import WeightRegulator
-        reg = WeightRegulator(seed=args.seed, plastic=args.mode == "l2p")
+        reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, plastic=args.mode == "l2p")
+        if args.l2_init:
+            reg.net.load_state_dict(torch.load(args.l2_init))
         probe = synth_batch(task, 32, torch.Generator(device).manual_seed(4242), device)
 
         def probe_loss():
@@ -171,9 +177,11 @@ def main():
             if played % args.interval == 0:
                 new_whole, ear_l, rec_l = probe_loss()
                 progress = (whole - new_whole) / max(whole, 1e-4)
-                reg.learn(progress)
+                if not args.l2_fixed:
+                    reg.learn(progress)
                 decisions.append({"played": played, "ear": w["ear"], "memory": w["memory"], "progress": progress,
-                                  "whole": new_whole, "plasticity": dict(reg.plasticity)})
+                                  "whole": new_whole, "plasticity": dict(reg.plasticity), **reg.last,
+                                  "logdrop": math.log(max(whole, 1e-4)) - math.log(max(new_whole, 1e-4))})
                 whole = new_whole
                 w = reg.decide(reg.state(played / args.play_steps, whole, progress, {"ear": ear_l, "memory": rec_l}))
             if played % args.eval_every == 0:

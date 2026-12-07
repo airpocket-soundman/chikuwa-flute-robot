@@ -1,0 +1,103 @@
+"""Grow the small Yamabiko's L2 part across runs of L1 (docs/layers-lab.md).
+
+    python scripts/lab_l2_meta.py --rounds 12 --parallel 2 --out runs/lab/l2meta
+    python scripts/lab_l2_meta.py --rounds 10 --parallel 4 --group 2 --interval 100 --lr .05 --out runs/lab/l2pair
+
+Inside one run the L2 part makes only ~48 decisions, too few for its policy to grow (``--mode l2p``).  Here its
+network is carried from run to run: every round starts ``--parallel`` runs of L1 from fresh random weights (seeds
+100, 101, ...) with the current L2 part fixed, records its decisions, and then trains it by REINFORCE on all of
+them.  The reward for a decision is how far the whole-loop loss on the probe whistles falls (in log) from that
+decision to the end of the run - the near target added up to the run's end, so the part is not drawn to what helps
+only over the next 25 steps.  It never sees the score on the held-out whistles (that would be L3's measure).
+The grown part is then tried on seeds 0 and 1 with ``scripts/lab_t1.py --mode l2p --l2-init <out>/reg.pt
+--l2-fixed``.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import time
+
+import torch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from flute_rl.yamabiko.lab_l2 import WeightRegulator  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rounds", type=int, default=12)
+    ap.add_argument("--parallel", type=int, default=2)
+    ap.add_argument("--first-seed", type=int, default=100)
+    ap.add_argument("--play-steps", type=int, default=1200)
+    ap.add_argument("--interval", type=int, default=25, help="training steps between the L2 part's decisions")
+    ap.add_argument("--group", type=int, default=1,
+                    help="runs per L1 seed that differ only in the L2 part's choices; >1: the baseline is the "
+                         "group's mean return (paired comparison) instead of a running mean")
+    ap.add_argument("--lr", type=float, default=.02)
+    ap.add_argument("--entropy", type=float, default=.01)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0)
+    baseline, log, t0, seed = None, [], time.time(), args.first_seed
+    for r in range(args.rounds):
+        net = out / "reg.pt"
+        torch.save(reg.net.state_dict(), net)
+        torch.save(reg.net.state_dict(), out / f"reg_r{r:02d}.pt")
+        procs, names = [], []
+        for i in range(args.parallel):
+            if i and i % args.group == 0:
+                seed += 1
+            name = out / f"run_s{seed}_{i % args.group}"
+            names.append(name)
+            procs.append(subprocess.Popen(
+                [sys.executable, "scripts/lab_t1.py", "--mode", "l2p", "--seed", str(seed), "--l2-init", str(net),
+                 "--l2-fixed", "--l2-seed", str(1000 * r + i), "--interval", str(args.interval),
+                 "--play-steps", str(args.play_steps), "--eval-every", str(args.play_steps),
+                 "--out", str(name)], stdout=open(name.with_suffix(".log"), "w"), stderr=subprocess.STDOUT))
+        seed += 1
+        for p in procs:
+            p.wait()
+        runs, scores = [], []
+        for name in names:
+            curve = json.loads(name.with_suffix(".json").read_text())["curve"]
+            decisions = [c for c in curve if "decisions" in c][0]["decisions"]
+            ret = 0.0
+            for d in reversed(decisions):
+                ret += d["logdrop"]
+                d["ret"] = ret
+            runs.append(decisions)
+            scores.append([c for c in curve if "score" in c][-1]["score"])
+        T = min(len(d) for d in runs)
+        runs = [d[:T] for d in runs]
+        mean = [sum(run[t]["ret"] for run in runs) / len(runs) for t in range(T)]
+        if args.group > 1:
+            for k in range(0, len(runs), args.group):
+                grp = runs[k:k + args.group]
+                base = [sum(run[t]["ret"] for run in grp) / len(grp) for t in range(T)]
+                reg.learn_runs(grp, base)
+        else:
+            baseline = mean if baseline is None else [.7 * b + .3 * m for b, m in zip(baseline, mean)]
+            reg.learn_runs(runs, baseline)
+        half = T // 2
+
+        def avg(key, part):
+            vals = [(d[key] if key in ("ear", "memory") else d["plasticity"][key[2:]]) for run in runs for d in part(run)]
+            return round(sum(vals) / len(vals), 2)
+        row = {"round": r, "scores": [round(s, 3) for s in scores], "return": round(mean[0], 3),
+               "first": {k: avg(k, lambda run: run[:half]) for k in ("ear", "memory", "p_ear", "p_memory")},
+               "second": {k: avg(k, lambda run: run[half:]) for k in ("ear", "memory", "p_ear", "p_memory")},
+               "seconds": round(time.time() - t0)}
+        log.append(row)
+        print(json.dumps(row), flush=True)
+        (out / "meta.json").write_text(json.dumps({"args": vars(args), "rounds": log}, indent=1))
+    torch.save(reg.net.state_dict(), out / "reg.pt")
+
+
+if __name__ == "__main__":
+    main()

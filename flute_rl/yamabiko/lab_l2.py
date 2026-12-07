@@ -63,7 +63,35 @@ class WeightRegulator(nn.Module):
             logp, ent = logp + pd.log_prob(pc).sum(), ent + pd.entropy().sum()
             self.plasticity = {p: float(self.plastic_levels[c]) for p, c in zip(self.parts, pc)}
         self.pending = (logp, ent)
+        self.last = {"x": [round(float(v), 5) for v in x], "choice": choice.tolist(),
+                     "pchoice": pc.tolist() if self.plastic_levels is not None else []}
         return dict(self.weights)
+
+    def log_prob(self, x, choice, pchoice):
+        """log-probability and entropy of a recorded decision under the current network (learning across runs)."""
+        n, k = len(self.parts), len(self.levels)
+        out = self.net(x)
+        dist = torch.distributions.Categorical(logits=out[:n * k].view(n, k))
+        logp, ent = dist.log_prob(choice).sum(), dist.entropy().sum()
+        if self.plastic_levels is not None:
+            pd = torch.distributions.Categorical(logits=out[n * k:].view(n, len(self.plastic_levels)))
+            logp, ent = logp + pd.log_prob(pchoice).sum(), ent + pd.entropy().sum()
+        return logp, ent
+
+    def learn_runs(self, runs, baseline):
+        """REINFORCE over whole runs of L1 (L2's policy carried across runs).  ``runs`` is a list of recorded
+        decisions (dicts with x, choice, pchoice and ``ret``: how far the whole-loop loss falls in log from the
+        decision to the end of the run); ``baseline[t]`` is the running mean return at decision t."""
+        loss = 0.0
+        count = 0
+        for run in runs:
+            for t, d in enumerate(run):
+                logp, ent = self.log_prob(torch.tensor(d["x"]), torch.tensor(d["choice"]),
+                                          torch.tensor(d["pchoice"], dtype=torch.long))
+                adv = d["ret"] - baseline[t]
+                loss = loss - adv * logp - self.entropy * ent
+                count += 1
+        self.opt.zero_grad(); (loss / count).backward(); self.opt.step()
 
     def learn(self, reward):
         """REINFORCE on the last decision with a running baseline."""
