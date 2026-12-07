@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>部品を育ててつなぐか、最初から一体で育てるか</title>
+<style>
+:root{--bg:#fbfaf7;--card:#ffffff;--text:#2c2c2a;--muted:#5f5e5a;--line:#d3d1c7;--strong:#888780;--chip:#f1efe8;
+--l1-f:#E1F5EE;--l1-s:#0F6E56;--l1-t:#085041;
+--l2-f:#EEEDFE;--l2-s:#534AB7;--l2-t:#3C3489;
+--l3-f:#FAECE7;--l3-s:#993C1D;--l3-t:#712B13;
+--l4-f:#FAEEDA;--l4-s:#854F0B;--l4-t:#633806;
+--io-f:#F1EFE8;--io-s:#5F5E5A;--io-t:#444441;
+--gene:#B4B2A9;--hand:#A32D2D}
+@media (prefers-color-scheme:dark){:root{--bg:#1f1f1d;--card:#2a2a28;--text:#ecebe6;--muted:#b4b2a9;--line:#444441;--strong:#888780;--chip:#3a3a37;
+--l1-f:#085041;--l1-s:#5DCAA5;--l1-t:#E1F5EE;
+--l2-f:#3C3489;--l2-s:#AFA9EC;--l2-t:#EEEDFE;
+--l3-f:#712B13;--l3-s:#F0997B;--l3-t:#FAECE7;
+--l4-f:#633806;--l4-s:#EF9F27;--l4-t:#FAEEDA;
+--io-f:#444441;--io-s:#B4B2A9;--io-t:#F1EFE8;
+--gene:#888780;--hand:#F09595}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;line-height:1.8}
+main{max-width:920px;margin:0 auto;padding:16px 20px 60px}
+h1{font-size:24px;font-weight:600;margin:12px 0 2px;line-height:1.4}
+.sub{color:var(--muted);margin:0 0 16px}
+h2{font-size:19px;font-weight:600;margin:40px 0 10px;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:16px;font-weight:600;margin:24px 0 6px}
+p,li{font-size:15px}
+.muted{color:var(--muted)}
+nav.toc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 16px;font-size:14px}
+nav.toc ol{margin:4px 0;padding-left:22px}
+nav.toc a{color:inherit}
+a{color:var(--l2-s)}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card);margin:8px 0}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-weight:600;background:var(--chip)}
+td.id{font-weight:600;white-space:nowrap}
+code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:var(--chip);padding:0 4px;border-radius:4px}
+figure{margin:16px 0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+figcaption{font-size:13px;color:var(--muted);margin-top:6px}
+svg{display:block;width:100%;height:auto}
+svg text{font-family:inherit;fill:var(--text)}
+svg .t{font-size:14px;font-weight:600}
+svg .s{font-size:12px}
+svg .m{fill:var(--muted)}
+.b-l1{fill:var(--l1-f);stroke:var(--l1-s)}.c-l1{fill:var(--l1-t)!important}
+.b-l2{fill:var(--l2-f);stroke:var(--l2-s)}.c-l2{fill:var(--l2-t)!important}
+.b-l3{fill:var(--l3-f);stroke:var(--l3-s)}.c-l3{fill:var(--l3-t)!important}
+.b-l4{fill:var(--l4-f);stroke:var(--l4-s)}.c-l4{fill:var(--l4-t)!important}
+.b-io{fill:var(--io-f);stroke:var(--io-s)}.c-io{fill:var(--io-t)!important}
+.b-none{fill:none;stroke:var(--strong)}
+.dash{stroke-dasharray:5 4}
+.ln{stroke:var(--strong);fill:none;stroke-width:1.5}
+.hand{stroke:var(--hand);fill:none;stroke-width:1.5;stroke-dasharray:5 4}
+.c-hand{fill:var(--hand)!important}
+.gene{fill:var(--gene)}
+.key{display:inline-block;padding:0 6px;border-radius:5px;font-weight:600;font-size:13px}
+.k1{background:var(--l1-f);color:var(--l1-t)}.k2{background:var(--l2-f);color:var(--l2-t)}.k3{background:var(--l3-f);color:var(--l3-t)}.k4{background:var(--l4-f);color:var(--l4-t)}.kb{background:var(--io-f);color:var(--io-t)}
+.note{background:var(--chip);border-radius:10px;padding:8px 14px;margin:10px 0}
+.foot{margin-top:40px;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>部品を育ててつなぐか、最初から一体で育てるか</h1>
+<p class="sub">統合的な学習と可塑性についての考察（2026-12-07）。やまびこ1号</p>
+
+<p><a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/physical-ai-vision.md">身体を得たAIは、どのような個体になるのか</a> の続きとして、やまびこ1号の作り方そのものを、人の脳の学び方と比べて考える。
+問いは二つある。複数の機能を持つ NN は、最初から一体として学習できるのか。そして、脳が見せる統合的な学習と可塑性は、どのような仕組みに支えられているのか。
+そのうえで、学びを四つの層（<span class="key k1">L1</span>〜<span class="key k4">L4</span>）に分け、テーマ（T）・手法（M）・身体（B）として整理する。</p>
+
+<nav class="toc"><ol>
+<li><a href="#s1">やまびこ1号は、部品を育ててからつないだ</a></li>
+<li><a href="#s2">最初から一体で学ばせたら、同じ効果は得られたか</a></li>
+<li><a href="#s3">脳は統合して学ぶが、白紙からではない</a></li>
+<li><a href="#s4">学びの四つの層（L1〜L4）</a></li>
+<li><a href="#s5">やまびこ1号と脳の対応</a></li>
+<li><a href="#s6">テーマ（T・M・B）</a></li>
+<li><a href="#s7">問いの置き場所</a></li>
+</ol></nav>
+
+<h2 id="s1">1．やまびこ1号は、部品を育ててからつないだ</h2>
+<p>やまびこ1号の今の形（step8 系）は、機能ごとの NN を別々に学習し、あとから一つの実行部に統合したものである。</p>
+<table>
+<tr><th>部品</th><th>役割</th><th>学び方</th></tr>
+<tr><td>耳</td><td>マイクの 20 ms から、音程と「鳴っているか」を聞き取る</td><td>実機の録音と合成音・人の口笛のアーカイブで、教師あり</td></tr>
+<tr><td>記憶</td><td>聞いた口笛を重みに書き込み、演奏中に思い出す（W ← W + v kᵀ）</td><td>規則で作った楽譜を正解に、教師あり</td></tr>
+<tr><td>演奏</td><td>思い出した楽譜と自分の音から PWM を出す。前の回の記録を読んで直す</td><td>骨格の動きをまねてから、微分できるデジタルツインの上で 128 台並べて学習</td></tr>
+<tr><td>弁</td><td>空気を開け閉めする</td><td>楽譜どおりの開け閉めを、ツインの上で</td></tr>
+<tr><td>切り替え役</td><td>聞く・吹く・待つを選び、ファンの強さを出す</td><td>ボタン操作の列から</td></tr>
+<tr><td>終わりの判定</td><td>曲が終わったら止める</td><td>記憶の読み出しから</td></tr>
+</table>
+<p>統合した後は、部品ごとに有効にしたり無効にしたりしながら扱える。たとえば、楽譜を規則で作るか記憶から思い出すか、弁を NN で動かすか楽譜どおりにするかを、版ごとに入れ替えて比べてきた。</p>
+
+<figure>
+<svg viewBox="0 0 720 300" role="img" aria-label="部品ごとに学んでつなぐ方法と、一体で学ぶ方法の比較">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text class="t" x="170" y="22" text-anchor="middle">部品を育ててからつなぐ（今）</text>
+<g>
+<rect class="b-io" x="20" y="44" width="92" height="30" rx="6"/><text class="s c-io" x="66" y="64" text-anchor="middle">音程の正解</text>
+<rect class="b-io" x="124" y="44" width="92" height="30" rx="6"/><text class="s c-io" x="170" y="64" text-anchor="middle">楽譜の正解</text>
+<rect class="b-io" x="228" y="44" width="92" height="30" rx="6"/><text class="s c-io" x="274" y="64" text-anchor="middle">ねらいの音</text>
+<path class="ln" d="M66 76V104" marker-end="url(#ar)"/><path class="ln" d="M170 76V104" marker-end="url(#ar)"/><path class="ln" d="M274 76V104" marker-end="url(#ar)"/>
+<rect class="b-l1" x="20" y="108" width="92" height="40" rx="8"/><text class="t c-l1" x="66" y="133" text-anchor="middle">耳</text>
+<rect class="b-l1" x="124" y="108" width="92" height="40" rx="8"/><text class="t c-l1" x="170" y="133" text-anchor="middle">記憶</text>
+<rect class="b-l1" x="228" y="108" width="92" height="40" rx="8"/><text class="t c-l1" x="274" y="133" text-anchor="middle">演奏・弁…</text>
+<path class="ln" d="M66 150L150 196" marker-end="url(#ar)"/><path class="ln" d="M170 150V194" marker-end="url(#ar)"/><path class="ln" d="M274 150L190 196" marker-end="url(#ar)"/>
+<rect class="b-l1" x="70" y="200" width="200" height="40" rx="8"/><text class="t c-l1" x="170" y="225" text-anchor="middle">つないだ実行部（step8）</text>
+<text class="s m" x="170" y="268" text-anchor="middle">部品ごとに目標と合格を設計者が決める</text>
+<text class="s m" x="170" y="286" text-anchor="middle">速く確実。区切りは設計者が決めたまま</text>
+</g>
+<line x1="360" y1="30" x2="360" y2="290" stroke="var(--line)"/>
+<text class="t" x="545" y="22" text-anchor="middle">最初から一体で学ぶ</text>
+<g>
+<rect class="b-io" x="455" y="44" width="180" height="30" rx="6"/><text class="s c-io" x="545" y="64" text-anchor="middle">お手本に合ったか（一つだけ）</text>
+<path class="ln" d="M545 76V104" marker-end="url(#ar)"/>
+<rect class="b-l1" x="410" y="108" width="270" height="132" rx="10"/>
+<text class="t c-l1" x="545" y="132" text-anchor="middle">一つのモデル</text>
+<text class="s c-l1" x="425" y="158">① 誰のせいか分からない</text>
+<text class="s c-l1" x="425" y="180">② 目的が引っ張り合う</text>
+<text class="s c-l1" x="425" y="202">③ 相手が動き続ける</text>
+<text class="s c-l1" x="425" y="224">④ うまくいく経験に出会えない</text>
+<text class="s m" x="545" y="268" text-anchor="middle">2026-09 の E2E は 271.6 → 307.6 cent</text>
+<text class="s m" x="545" y="286" text-anchor="middle">上達する性質も現れなかった</text>
+</g>
+</svg>
+<figcaption>図1　部品ごとに目標を与えて学ばせ、あとからつなぐ方法（左）と、一つの目標だけで全体を学ぶ方法（右）。右の ①〜④ が、一体で学ぶときの難しさ。</figcaption>
+</figure>
+
+<h2 id="s2">2．最初から一体で学ばせたら、同じ効果は得られたか</h2>
+<p>このプロジェクトには、半分だけ答えがある。</p>
+<p>2026-09 に、一つのモデルが生の音声から PWM・弁・終了まで直接出す E2E（<code>flute_rl/yamabiko/e2e.py</code>、約 81 万パラメーター）を最初から学習した。
+マイクや部屋の響きも乱数化した 256 条件で、音程誤差は平均 271.6 → 277.0 → 307.6 cent。繰り返しで上達する性質も現れなかった。</p>
+<p>そこで方針を「機能に分け、段階ごとに合格させてからつなぐ」に切り替えた（step1〜8）。
+今は記憶から思い出した楽譜の誤差が 10〜20 cent 台まで下がり、実機では、練習用の NN が同じ曲を 3 回吹くうちに決定論の制御を追い越した。</p>
+<p>一方で、統合した後に全体を一緒に微調整する試みは、まだ効いていない。演奏の結果から記憶を微調整した step8b（mem_07）は、本物の口笛では良くならなかった。</p>
+<p>ただし、最初の一体型 E2E は、今の step8 と構造も学習の仕方も違う。<b>今と同じ構造を、最初から一体で学習したらどうなるか</b>は、まだ確かめていない。</p>
+<p>最初から一体で学ぶと難しくなる理由は、四つ考えられる。</p>
+<ol>
+<li><b>誰のせいか分からない</b>：音程が外れたとき、耳・記憶・演奏・弁のどれが原因かは、長い因果の先にしか現れない（credit assignment）。</li>
+<li><b>目的が引っ張り合う</b>：聞き分ける、覚える、動かすという異なる目的の勾配が、共有する重みを別々の方向へ引く。</li>
+<li><b>相手が動き続ける</b>：記憶が変わると、演奏 NN が受け取る入力の意味が変わる。互いに相手の変化を追いかけることになる。</li>
+<li><b>うまくいく経験に出会えない</b>：笛が鳴る範囲は狭い。何も知らない状態では、偶然うまく鳴る経験そのものが少ない。強化学習で特に効く問題である。</li>
+</ol>
+
+<h2 id="s3">3．脳は統合して学ぶが、白紙からではない</h2>
+<p>人の脳は、部品を別々に完成させてから配線しているようには見えない。それでも、まったくの白紙から一体で学んでいるわけでもない。</p>
+<h3>均質な基盤と可塑性</h3>
+<p>大脳皮質は、場所が違っても似た構造の回路の繰り返しでできている。生まれつき目の見えない人では、視覚野が点字を読むのに使われる。幼い子どもなら、言語野を含む片側の半球を失っても、言語を取り戻せることがある。
+機能は、場所に固定されているというより、入ってくる情報と使われ方によって決まる面がある。物理的な結合の役割を、学習によってソフト的に作り直しているように見える。</p>
+<h3>生まれつきの配線</h3>
+<p>その一方で、言語野のような機能の偏りは、多くの人でほぼ同じ場所に現れる。何かが先に書き込まれている。
+ただし、DNA の情報量はシナプスの数よりはるかに小さい。配線を一本ずつ書いているのではなく、<b>どう配線が育つかという、圧縮された初期値と学び方</b>が書かれている、という見方がある（genomic bottleneck）。
+ハードウェアのプリインストールというより、「育ち方のプリインストール」に近い。</p>
+<h3>FPGA との似ている点、違う点</h3>
+<p>再構成できる均質な基盤の上に、使い方によって機能が載る、という点で、脳は FPGA に似ている。
+違いは、FPGA が全体を止めて一度に書き換えるのに対して、脳は動きながら少しずつ結合を変えることである。FPGA で言えば、動作中に一部だけを書き換える動的な部分再構成の方が近い。
+さらに脳では、書き換えの指示そのものも、同じ基盤の上の活動から生まれている。</p>
+<h3>もう一段上の仕組み</h3>
+<p>部分ごとに育った回路が全体としてうまく学ぶのは、学習を調整する別の層があるからだと考えられる。</p>
+<ul>
+<li><b>神経修飾物質</b>：ドーパミンは「予想より良かったか」を広い範囲に配り、どの結合をどれだけ変えるかを左右する。学習全体のつまみに当たる。</li>
+<li><b>大脳基底核</b>：どの行動や回路を有効にするかを選ぶ門番として働く。</li>
+<li><b>前頭前野</b>：状況に応じて、使う機能を切り替える。</li>
+<li><b>海馬と皮質の二段構え</b>：海馬が出来事を速く覚え、睡眠中などに皮質へゆっくり移していく（相補的学習系）。速く覚えることと、ゆっくり統合することを、別の仕組みが担う。</li>
+<li><b>発達の順番</b>：感覚が先に整い、運動の細かさは後から育つ。臨界期という時間割が、学ぶ順番を決めている。</li>
+</ul>
+
+<h2 id="s4">4．学びの四つの層（L1〜L4）</h2>
+<p>脳の学び方を、下から次の四つの層に分けて考える。上の層ほど変わるのが遅く、一度変わるのに多くの経験を要する。そのため、一生の中では学びきれず、世代をまたいで受け継ぐ方が向いている。<b>上の層ほど、遺伝によって得る割合が高い</b>と考えられる。</p>
+
+<figure>
+<svg viewBox="0 0 720 380" role="img" aria-label="学びの四つの層と、遺伝で得る割合">
+<defs><marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text class="s m" x="80" y="20" text-anchor="middle">決める・調整する</text>
+<text class="s m" x="470" y="20" text-anchor="middle">変わる速さ</text>
+<text class="s m" x="620" y="20" text-anchor="middle">遺伝で得る割合</text>
+<path class="ln" d="M40 44V326" marker-end="url(#ar2)"/>
+<path class="ln" d="M120 326V44" marker-end="url(#ar2)"/>
+<text class="s m" x="30" y="190" text-anchor="middle" transform="rotate(-90 30 190)">上が下を決める</text>
+<text class="s m" x="134" y="190" text-anchor="middle" transform="rotate(-90 134 190)">良し悪しは下を通して測る</text>
+
+<rect class="b-l4" x="150" y="34" width="390" height="66" rx="8"/>
+<text class="t c-l4" x="166" y="58">L4　構造を組み立てる</text>
+<text class="s c-l4" x="166" y="80">未分化の基盤から専用のネットワークとその網を作る</text>
+<text class="s c-l4" x="470" y="72" text-anchor="middle">世代</text>
+<rect class="b-l3" x="150" y="108" width="390" height="66" rx="8"/>
+<text class="t c-l3" x="166" y="132">L3　学び方を選ぶ</text>
+<text class="s c-l3" x="166" y="154">L2 を多くの学習の試行をまたいで最適化（進化）</text>
+<text class="s c-l3" x="470" y="146" text-anchor="middle">世代</text>
+<rect class="b-l2" x="150" y="182" width="390" height="66" rx="8"/>
+<text class="t c-l2" x="166" y="206">L2　学習を調整する</text>
+<text class="s c-l2" x="166" y="228">神経修飾、可塑性の規則、臨界期、何をいつ学ぶか</text>
+<text class="s c-l2" x="470" y="220" text-anchor="middle">日〜年</text>
+<rect class="b-l1" x="150" y="256" width="390" height="66" rx="8"/>
+<text class="t c-l1" x="166" y="280">L1　完成したモデル</text>
+<text class="s c-l1" x="166" y="302">結合の重み、身についた技能</text>
+<text class="s c-l1" x="470" y="294" text-anchor="middle">秒〜日</text>
+
+<g>
+<rect class="b-none" x="560" y="56" width="120" height="16" rx="3"/><rect class="gene" x="560" y="56" width="116" height="16" rx="3"/>
+<rect class="b-none" x="560" y="130" width="120" height="16" rx="3"/><rect class="gene" x="560" y="130" width="112" height="16" rx="3"/>
+<rect class="b-none" x="560" y="204" width="120" height="16" rx="3"/><rect class="gene" x="560" y="204" width="84" height="16" rx="3"/>
+<rect class="b-none" x="560" y="270" width="120" height="16" rx="3"/><rect class="gene" x="560" y="270" width="18" height="16" rx="3"/>
+<rect class="b-none" x="560" y="294" width="120" height="16" rx="3"/><rect class="gene" x="560" y="294" width="96" height="16" rx="3"/>
+<text class="s m" x="620" y="94" text-anchor="middle">ほぼすべて</text>
+<text class="s m" x="620" y="168" text-anchor="middle">ほぼすべて</text>
+<text class="s m" x="620" y="240" text-anchor="middle">高い（経験でも調整）</text>
+<text class="s m" x="690" y="283">中身</text>
+<text class="s m" x="690" y="307">器</text>
+</g>
+<text class="s m" x="360" y="356" text-anchor="middle">灰色の帯は遺伝で得る割合の目安（定量ではない）。L1 は中身は経験から、器と出発点は遺伝から</text>
+</svg>
+<figcaption>図2　学びの四つの層。上の層は下の層を決め、調整する。上の層の良し悪しは、下の層の結果を通してしか測れない。</figcaption>
+</figure>
+
+<table>
+<tr><th>層</th><th>中身</th><th>変わる速さ</th><th>遺伝で得る割合</th></tr>
+<tr><td class="id"><span class="key k4">L4</span></td><td>均質な未分化のネットワークから、専用のネットワークと、専用のネットワークどうしのネットワークを組み立てる</td><td>世代</td><td>ほぼすべて</td></tr>
+<tr><td class="id"><span class="key k3">L3</span></td><td>L2 を、多くの学習の試行をまたいで最適化する（自然界では進化）</td><td>世代</td><td>ほぼすべて</td></tr>
+<tr><td class="id"><span class="key k2">L2</span></td><td>学習を調整する仕組み（神経修飾、可塑性の規則、臨界期の開け閉め、何をいつ学ぶか）</td><td>一生のうちの数日〜数年</td><td>高い。経験でも調整される</td></tr>
+<tr><td class="id"><span class="key k1">L1</span></td><td>完成したモデル（結合の重み、身についた技能）</td><td>秒〜日</td><td>中身は低い。器と出発点は高い</td></tr>
+</table>
+<p>補足が二つある。</p>
+<ul>
+<li><b>L1 でも、出発点は遺伝で決まる。</b> 中身は経験から得るが、どんな構造で、どんな配線から始めるか（育ち方のプリインストール）は遺伝である。</li>
+<li><b>L3 の一部は、一生の中や文化にもある。</b> 人は勉強の仕方や練習の組み立て方など「どう学ぶか」を経験から学び、文化として次の世代へ伝えもする。L3 の主役は進化だが、細い枝がほかにもある。</li>
+</ul>
+<p>自然界では、L3 と L4 を担うのはどちらも進化である。ゲノムの中で、学び方を決める部分と、構造や育ち方を決める部分が、同じ選択を受けて一緒に変わる。L3 と L4 は、役割としては分けられるが、一つの過程の二つの対象と見ることもできる。</p>
+
+<h3>層どうしの依存</h3>
+<table>
+<tr><th>層</th><th>単独で学べるか</th><th>理由</th></tr>
+<tr><td class="id"><span class="key k1">L1</span></td><td>学べる</td><td>目標が外から与えられる（ねらいの音との誤差）</td></tr>
+<tr><td class="id"><span class="key k2">L2</span></td><td>L1 と一緒に学ぶ必要がある</td><td>良し悪しは「L1 がどれだけうまく学べたか」でしか測れない</td></tr>
+<tr><td class="id"><span class="key k3">L3</span></td><td>L2・L1 と一緒に</td><td>良し悪しは「その L2 の下で L1 を学ばせた結果」でしか測れない</td></tr>
+<tr><td class="id"><span class="key k4">L4</span></td><td>L3・L2・L1、さらに身体の器官と一緒に進化する必要がある</td><td>良し悪しは「その構造の上で L3〜L1 を回し、その身体で動かした結果」でしか測れない</td></tr>
+</table>
+
+<figure>
+<svg viewBox="0 0 720 330" role="img" aria-label="上の層の評価には下の層をすべて回す必要があることを示す入れ子の図">
+<rect class="b-l4" x="10" y="10" width="560" height="310" rx="12"/>
+<text class="t c-l4" x="26" y="34">L4 の候補を一つ評価する</text>
+<text class="s c-l4" x="26" y="54">構造（どんなブロックをどうつなぐか）を一つ決めて…</text>
+<rect class="b-l3" x="26" y="68" width="528" height="236" rx="10"/>
+<text class="t c-l3" x="42" y="92">L3：学び方の候補を、学習の試行で比べる</text>
+<g>
+<rect class="b-l2" x="42" y="108" width="150" height="160" rx="8"/>
+<text class="t c-l2" x="117" y="130" text-anchor="middle">試行 1</text>
+<text class="s c-l2" x="117" y="150" text-anchor="middle">L2 が調整しながら</text>
+<rect class="b-l1" x="58" y="162" width="118" height="90" rx="6"/>
+<text class="t c-l1" x="117" y="196" text-anchor="middle">L1 を学習</text>
+<text class="s c-l1" x="117" y="218" text-anchor="middle">何千歩も</text>
+<rect class="b-l2" x="206" y="108" width="150" height="160" rx="8"/>
+<text class="t c-l2" x="281" y="130" text-anchor="middle">試行 2</text>
+<text class="s c-l2" x="281" y="150" text-anchor="middle">L2 が調整しながら</text>
+<rect class="b-l1" x="222" y="162" width="118" height="90" rx="6"/>
+<text class="t c-l1" x="281" y="196" text-anchor="middle">L1 を学習</text>
+<text class="s c-l1" x="281" y="218" text-anchor="middle">何千歩も</text>
+<text class="t m" x="396" y="194" text-anchor="middle">…</text>
+<rect class="b-l2" x="432" y="108" width="110" height="160" rx="8"/>
+<text class="t c-l2" x="487" y="130" text-anchor="middle">試行 N</text>
+<rect class="b-l1" x="446" y="162" width="82" height="90" rx="6"/>
+<text class="t c-l1" x="487" y="210" text-anchor="middle">L1</text>
+</g>
+<text class="s c-l3" x="290" y="292" text-anchor="middle">最終成績を比べて、L2 の良し悪しを決める</text>
+<rect class="b-io" x="590" y="110" width="120" height="110" rx="10"/>
+<text class="t c-io" x="650" y="140" text-anchor="middle">身体</text>
+<text class="s c-io" x="650" y="164" text-anchor="middle">笛・ファン</text>
+<text class="s c-io" x="650" y="184" text-anchor="middle">マイク</text>
+<text class="s c-io" x="650" y="204" text-anchor="middle">（器官）</text>
+<path class="ln" d="M570 165H588"/>
+</svg>
+<figcaption>図3　上の層の目的は、下の層の振る舞いを通してしか定義できない。L4 の候補を一つ評価するのに L3 の試行が N 回要り、その一つ一つに L1 の学習が要る。計算量は掛け算で増える。</figcaption>
+</figure>
+
+<p>上の層の目的は、下の層の振る舞いを通してしか定義できない。だから一緒に動かすほかない。代償として、計算量は掛け算で増える。自然界は、これを膨大な個体数と長い時間でまかなってきた。</p>
+<p>L4 は、いきなり高度な構造を作るのではなく、汎用的で未分化な基盤から進化する必要があるかもしれない。生物では、遺伝子が重複してから役割が分かれる。皮質の領域も入ってくる信号によって性質が決まり、視覚の入力を聴覚の皮質につなぎ替えると、そこが視覚の性質を持つようになる（von Melchner, Pallas &amp; Sur 2000）。機械学習でも、一つの密なモデルを複製して専門家の集まり（MoE）に分け、そこから専門化させる方法がある（sparse upcycling、Komatsuzaki ら 2022）。</p>
+
+<h3>上の層を、設計者が手で担う</h3>
+<p>やまびこ1号の L1 は、完成している。それを可能にしたのは、L2〜L4 の役を設計者（人と Claude）が手で、一度だけ担ったことである。</p>
+
+<figure>
+<svg viewBox="0 0 720 300" role="img" aria-label="今は設計者が L2 から L4 を担っていることと、上の層を一つずつ学習へ移す道筋">
+<defs><marker id="ar3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text class="t" x="70" y="24" text-anchor="middle">層</text>
+<text class="t" x="230" y="24" text-anchor="middle">今</text>
+<text class="t" x="520" y="24" text-anchor="middle">上の層を一つずつ学習へ移す</text>
+<g>
+<rect class="b-l4" x="20" y="40" width="100" height="50" rx="8"/><text class="t c-l4" x="70" y="70" text-anchor="middle">L4</text>
+<rect class="b-l3" x="20" y="100" width="100" height="50" rx="8"/><text class="t c-l3" x="70" y="130" text-anchor="middle">L3</text>
+<rect class="b-l2" x="20" y="160" width="100" height="50" rx="8"/><text class="t c-l2" x="70" y="190" text-anchor="middle">L2</text>
+<rect class="b-l1" x="20" y="220" width="100" height="50" rx="8"/><text class="t c-l1" x="70" y="250" text-anchor="middle">L1</text>
+</g>
+<g>
+<rect class="hand" x="140" y="40" width="180" height="170" rx="10"/>
+<text class="t c-hand" x="230" y="70" text-anchor="middle">設計者が手で、一度だけ</text>
+<text class="s m" x="230" y="96" text-anchor="middle">部品の区切りと構造を決めた</text>
+<text class="s m" x="230" y="146" text-anchor="middle">版を作って比べ、設定を選んだ</text>
+<text class="s m" x="230" y="186" text-anchor="middle">部品ごとの目標、step1〜8 の順</text>
+<rect class="b-l1" x="140" y="220" width="180" height="50" rx="8"/>
+<text class="t c-l1" x="230" y="250" text-anchor="middle">学習で完成（step8）</text>
+</g>
+<g>
+<rect class="b-l1" x="350" y="220" width="80" height="50" rx="8"/><text class="t c-l1" x="390" y="244" text-anchor="middle">T1</text><text class="s c-l1" x="390" y="262" text-anchor="middle">一体で</text>
+<rect class="b-l2" x="440" y="160" width="80" height="50" rx="8"/><text class="t c-l2" x="480" y="184" text-anchor="middle">T2</text><text class="s c-l2" x="480" y="202" text-anchor="middle">調整を学ぶ</text>
+<rect class="b-l3" x="530" y="100" width="80" height="50" rx="8"/><text class="t c-l3" x="570" y="124" text-anchor="middle">T3</text><text class="s c-l3" x="570" y="142" text-anchor="middle">試行で選ぶ</text>
+<rect class="b-l4" x="620" y="40" width="80" height="50" rx="8"/><text class="t c-l4" x="660" y="64" text-anchor="middle">T4</text><text class="s c-l4" x="660" y="82" text-anchor="middle">構造も</text>
+<path class="ln" d="M430 222L452 212" marker-end="url(#ar3)"/>
+<path class="ln" d="M520 162L542 152" marker-end="url(#ar3)"/>
+<path class="ln" d="M610 102L632 92" marker-end="url(#ar3)"/>
+</g>
+</svg>
+<figcaption>図4　今は L2〜L4 を設計者が手で担い（赤い点線）、L1 だけを学習で作った。テーマ T1〜T4 は、それを下から一つずつ学習へ移していく道筋になる。</figcaption>
+</figure>
+
+<ul>
+<li><span class="key k4">L4</span> の役：耳・記憶・演奏・弁・切り替え役・終わりの判定という、専用の NN の区切りと構造を決めた。</li>
+<li><span class="key k3">L3</span> の役：多くの版を作って比べ、学習の順番や設定を選んできた。</li>
+<li><span class="key k2">L2</span> の役：部品ごとに近くの目標（耳には音程を当てさせる、演奏にはねらいの音を出させる）を与え、step1〜8 の順に合格させてからつないだ。</li>
+</ul>
+<p>部品ごとに学ばせて統合するこの方法は、直感的で設計しやすかった。上の層を設計者が担えば、下の層は単独で学べる。</p>
+<p>同じことは L2 にも言える。「学習の結果がどれだけ良くなったか」を、一回の学習の中で測れる近くの目標に置き換えれば、L2 の部品も、L3 なしでその場で育てられる。</p>
+<table>
+<tr><th>L2 の部品</th><th>その場で使える近くの目標</th><th>既にある手法</th></tr>
+<tr><td>学習率・練習の歩幅</td><td>直前の一歩で誤差が減ったか</td><td>学習率をその場で勾配から調整する方法</td></tr>
+<tr><td>次に何を練習するか</td><td>どこが一番伸びているか（学習の進み具合）</td><td>進み具合を報酬にして課題を選ぶ方法（Graves ら 2017）</td></tr>
+<tr><td>損失の配分</td><td>各部分の誤差の大きさや減り方</td><td>勾配の大きさや不確かさで重みを調整する方法</td></tr>
+<tr><td>誤差を誰のせいにするか</td><td>どの部品を直すと誤差が減るか</td><td>部品ごとに試しに直して比べる</td></tr>
+</table>
+<p>やまびこの練習（練習の記録 nn_prev を読んで次の演奏を直す仕組み）は、すでにこの形の L2 の部品の一つと見ることができる。</p>
+<p>ただし、その代わりに引き受けるものがある。</p>
+<ol>
+<li><b>目先の改善に偏る。</b> 近くの目標は次の一歩しか見ない。学習率を目先の誤差だけで決めると小さくなりすぎ、最終成績を落とすことが知られている（short-horizon bias、Wu ら 2018）。一回の学習の最後まで見て評価できるのは L3 だけである。</li>
+<li><b>部品どうしの継ぎ目。</b> 学習率の調整と練習の選び方をそれぞれ勝手に最適化すると、互いの効果を打ち消すことがある。L1 で部品をつないだときに起きた問題と同じである。</li>
+<li><b>近くの目標を決めるのは、結局設計者である。</b> L3 の役が消えるわけではない。設計者が近くの目標を選ぶことで、L3 の役を手で、一度だけ担っている。</li>
+</ol>
+<p class="note">上の層を一つ学習に委ねることは、この継ぎ目と、近くの目標と本当の目標とのずれを外すことに当たる。</p>
+
+<h2 id="s5">5．やまびこ1号と脳の対応</h2>
+<p>意図したわけではないが、今のやまびこ1号は、脳の役割分担にかなり近い形になっている。</p>
+<table>
+<tr><th>脳</th><th>やまびこ1号</th><th>層</th></tr>
+<tr><td>聴覚野</td><td>耳の NN</td><td><span class="key k1">L1</span></td></tr>
+<tr><td>海馬（速い書き込み）</td><td>書き込み式の記憶。聞くだけで覚え、学習はいらない</td><td><span class="key k1">L1</span></td></tr>
+<tr><td>運動野・小脳（練習で上達）</td><td>演奏 NN。前の回の記録を読んで直す</td><td><span class="key k1">L1</span>（直し方は L2 に近い）</td></tr>
+<tr><td>大脳基底核・前頭前野（門番、切り替え）</td><td>切り替え役の NN</td><td><span class="key k1">L1</span></td></tr>
+<tr><td>神経修飾、発達の段階と臨界期</td><td>step1〜8 の段階学習と合格ゲート、部品ごとの目標</td><td><span class="key k2">L2</span>（設計者が担う）</td></tr>
+<tr><td>進化による学び方の選択</td><td>版を作って比べ、設定を選ぶこと</td><td><span class="key k3">L3</span>（設計者が担う）</td></tr>
+<tr><td>DNA に書かれた構造と育ち方</td><td>人が設計した、機能ごとの NN の区切りと構造</td><td><span class="key k4">L4</span>（設計者が担う）</td></tr>
+</table>
+<p>大きく違うのは、脳は統合した後も全体が学び続けることである。やまびこ1号で動いている間に変わるのは、記憶の書き込みと練習の記録だけで、部品の重みは固定されている。
+また、脳では L2 が学習の内側で働き、L3・L4 は進化が担うが、やまびこ1号では L2〜L4 のすべてを設計者が外から担っている。</p>
+
+<h2 id="s6">6．テーマ（T・M・B）</h2>
+<p>テーマは、層に対応する <b>T1〜T4</b>、それを実現するための手法 <b>M1〜M4</b>、学ぶ身体についての前提 <b>B1・B2</b> に分ける。
+デジタルツインがあるので、どれも PC の上で検証できる。微分できるツインがあり、128 台を並べた学習もすでに回っている。シミュレーターの身体と実機の身体は、等価に扱う。</p>
+
+<figure>
+<svg viewBox="0 0 720 400" role="img" aria-label="テーマ T1 から T4、手法 M1 から M4、身体 B1 と B2 の関係図">
+<text class="s m" x="120" y="20" text-anchor="middle">主なテーマ（層に対応）</text>
+<text class="s m" x="590" y="20" text-anchor="middle">手法</text>
+<rect class="b-l4" x="20" y="34" width="200" height="56" rx="8"/><text class="t c-l4" x="36" y="58">T4　構造を組み立てる</text><text class="s c-l4" x="36" y="78">未分化の基盤から（L4）</text>
+<rect class="b-l3" x="20" y="104" width="200" height="56" rx="8"/><text class="t c-l3" x="36" y="128">T3　試行をまたいで最適化</text><text class="s c-l3" x="36" y="148">調整の仕組みを選ぶ（L3）</text>
+<rect class="b-l2" x="20" y="174" width="200" height="56" rx="8"/><text class="t c-l2" x="36" y="198">T2　学習を調整する仕組み</text><text class="s c-l2" x="36" y="218">学習の間に調整（L2）</text>
+<rect class="b-l1" x="20" y="244" width="200" height="56" rx="8"/><text class="t c-l1" x="36" y="268">T1　一体で学ぶ</text><text class="s c-l1" x="36" y="288">同じ構造を最初から（L1）</text>
+<path class="ln" d="M120 102V92"/><path class="ln" d="M120 172V162"/><path class="ln" d="M120 242V232"/>
+<rect class="b-io" x="500" y="40" width="190" height="44" rx="8"/><text class="t c-io" x="514" y="67">M4　集団による探索</text>
+<rect class="b-io" x="500" y="104" width="190" height="44" rx="8"/><text class="t c-io" x="514" y="131">M3　近くの目標</text>
+<rect class="b-io" x="500" y="168" width="190" height="44" rx="8"/><text class="t c-io" x="514" y="195">M1　発達の足場</text>
+<rect class="b-io" x="500" y="232" width="190" height="44" rx="8"/><text class="t c-io" x="514" y="259">M2　強化学習</text>
+<path class="ln" d="M500 62L220 62"/><path class="ln" d="M500 62L220 132"/>
+<path class="ln" d="M500 126L220 202"/>
+<path class="ln" d="M500 190L220 202"/>
+<path class="ln" d="M500 254L220 202"/><path class="ln" d="M500 254L220 272"/>
+<text class="s m" x="330" y="56">構造と学び方を一緒に</text>
+<text class="s m" x="300" y="300" text-anchor="middle">T3 は M3 だけで育てた T2 と比べる</text>
+<rect class="b-io dash" x="20" y="320" width="330" height="62" rx="8"/>
+<text class="t c-io" x="36" y="344">B1　学ぶ身体の分布を設計する</text>
+<text class="s c-io" x="36" y="366">想定から外れた身体を用意する（T1・T2）</text>
+<rect class="b-io dash" x="370" y="320" width="330" height="62" rx="8"/>
+<text class="t c-io" x="386" y="344">B2　身体と一緒に進化させる</text>
+<text class="s c-io" x="386" y="366">笛の長さ・ファンの強さも対象（T4）</text>
+</svg>
+<figcaption>図5　テーマ T1〜T4 は層に対応し、下から順に依存する。手法 M1〜M4 は線でつないだテーマに使う。B1・B2 は、どの身体の上で学ぶかという前提。</figcaption>
+</figure>
+
+<h3>主なテーマ（T）</h3>
+<table>
+<tr><th></th><th>テーマ</th><th>層</th><th>何を見るか</th></tr>
+<tr><td class="id">T1</td><td><b>一体で学ぶ</b></td><td><span class="key k1">L1</span></td><td>step8 と同じ構造をランダムな初期値から、同じ計算量で一体として学習する。発散するか、どれだけ遅いかを、段階学習した版の学習曲線と比べる</td></tr>
+<tr><td class="id">T2</td><td><b>学習を調整する仕組み</b></td><td><span class="key k2">L2</span></td><td>部品ごと・目的ごとの学習率や損失の重み、どこをいつ学ばせるか、足場をいつ外すかを、学習の間に調整する。まずは近くの目標で、L3 なしに育てる（M3）</td></tr>
+<tr><td class="id">T3</td><td><b>調整の仕組みを、試行をまたいで最適化する</b></td><td><span class="key k3">L3</span></td><td>T2 の仕組みそのものを、多くの学習の試行の最終成績で選ぶ。近くの目標だけで育てた T2 と比べ、目先の改善への偏りと部品どうしの継ぎ目が外れるかを見る</td></tr>
+<tr><td class="id">T4</td><td><b>均質なネットワークから専用のネットワークを組み立てる</b></td><td><span class="key k4">L4</span></td><td>同じ形の未分化なブロックから始め、耳・記憶・演奏に当たる専門の部分と、そのつながりが現れるかを見る。T3〜T1、身体と一緒に進化させる</td></tr>
+</table>
+<p>T1・T2・T3 は、この順に依存する。T1 は単独で確かめられるが、T2 は T1 の学習の上でしか、T3 は T2・T1 の上でしか確かめられない。T4 はさらに身体も含めたすべてと一緒に進める必要がある。</p>
+
+<h3>手法（M）</h3>
+<table>
+<tr><th></th><th>手法</th><th>使い道</th></tr>
+<tr><td class="id">M1</td><td>発達の足場</td><td>一体のモデルに、耳の音程や記憶の思い出しといった補助の目標を付けて学ばせ、だんだん外す。段階学習を、構造を分けずに再現する。足場の外し方は T2 が調整し、T3 が選ぶ</td></tr>
+<tr><td class="id">M2</td><td>強化学習</td><td>T1 では、閉ループ全体に共通する信号「お手本に合ったか」を報酬に一体のモデルを学ぶ。弁の開け閉めのような飛び飛びの出力や、微分できない部分も含められる。T2 では、効果が後から全体の成績に現れる「どの部品をいつ、どれだけ学ばせるか」を報酬から学ぶ（ドーパミンの役割に重なる）。勾配が使える所は勾配で学び、強化学習は勾配の届かない所と上の層の判断に使う</td></tr>
+<tr><td class="id">M3</td><td>近くの目標</td><td>L2 の部品を、一回の学習の中で測れる目標（学習の進み具合、直前の一歩の改善）で、L3 なしに育てる。設計者が L3 を手で担う形であり、T3 の比較の基準になる</td></tr>
+<tr><td class="id">M4</td><td>集団による探索（進化）</td><td>学習の設定や構造を、集団で育てて選ぶ（Population Based Training、進化戦略）。T3 と T4 は同じ一つの進化のループで、学び方と構造を一緒に変えるのが現実的である</td></tr>
+</table>
+
+<h3>身体（B）</h3>
+<table>
+<tr><th></th><th>前提</th><th>中身</th></tr>
+<tr><td class="id">B1</td><td>学ぶ身体の分布を設計する</td><td>強化学習や練習は、ある身体の上で行う。学習に使った身体の近くだけでは、学ぶべき差が残らない。想定から外れた身体を、意図して用意する</td></tr>
+<tr><td class="id">B2</td><td>身体と一緒に進化させる</td><td>T4 では、笛の長さやファンの強さといった身体の寸法も進化の対象に入れる。仮想の生き物で身体と制御を一緒に進化させると、身体の形が先に固まり、制御が追いつけずに行き詰まることが報告されている（Cheney ら 2016）。身体と脳の進み方の速さをそろえる工夫が要る</td></tr>
+</table>
+
+<h3>B1 について：練習で上達するのは、想定から外れた身体の上だけ</h3>
+<p>シミュレーターの身体と実機の身体は等価である。実機の上で練習して上達するのは、実機が「NN が学んだ身体とは違う身体」だからであり、ツインの上で別の身体を用意しても、同じ問いが立つ。実機とツインの差は、身体どうしの違いの一つの例にすぎない。
+そのことを確かめた（2026-12-07、<code>scripts/yamabiko_compare_sim.py</code>、3 曲 × 16 台、±25 cent 以内の割合、1 回目 → 3 回目）。</p>
+<table>
+<tr><th>条件</th><th>step7（練習なし）</th><th>step7_practice（練習あり）</th></tr>
+<tr><td>① 学習に使ったツインの近く（ばらつき ±12 %）</td><td>0.787 → 0.786（±0）</td><td>0.819 → 0.802（−0.017）</td></tr>
+<tr><td>② 同じツインから大きく外れた機体（±40 %）</td><td>0.756 → 0.751（−0.005）</td><td>0.770 → <b>0.794（+0.024）</b></td></tr>
+<tr><td>③ 実機の演奏で作り直したツイン（twin_05、±12 %）</td><td>0.797 → 0.796（±0）</td><td>0.835 → 0.822（−0.013）</td></tr>
+<tr><td>参考：実機（2 回の評価の平均）</td><td>classic_ear 0.78 → 0.79</td><td><b>0.72 → 0.83（+0.11）</b></td></tr>
+</table>
+<p>模擬機体は、同じ曲なら毎回ほぼ同じように外れる（11-24 の調べで、2 回の誤差の相関 0.998）。外れ方が繰り返すなら、前の回の記録は本来いちばん役に立つ。
+それでも学習に使ったツインの近くで上達しないのは、1 回目から NN の想定どおりに動き、直せる外れがほとんど残っていないからである。
+想定から大きく外れた機体（②）では、練習の版だけが上達した。実機の上達（+0.11）はそれよりずっと大きく、実機の身体は、ツインと NN の想定から大きく外れた所にあると考えられる。</p>
+<p>ここから二つのことが言える。
+一つは、<b>練習で直しているのは、NN の想定に入っていない、その身体の個性</b>だということである。その身体が模擬機体でも実機でも、同じことが起きている（②と実機は、程度が違うだけの同じ現象である）。
+もう一つは、シミュレーターの上で強化学習や練習の効果を確かめるには、学習した身体から外れた身体を、意図して用意する必要があることである。揺らぎを足すだけでは足りない（毎回違う揺らぎは、前の回の記録では直せない）。毎回繰り返す、想定外の身体の違いが要る。</p>
+
+<h3>T4 について：未分化な基盤と、専門の部分の発現</h3>
+<p>脳の可塑性（言語野を失っても別の場所が代わりを担う）は、均質な基盤の上で、機能の置き場所が学習によって決まることに支えられている。
+今のやまびこ1号は、耳・記憶・演奏・弁を、形も入出力も違う専用の NN として分けている。耳を壊しても、ほかの部品がその役を引き受ける余地は、構造上ない。損傷と代償の実験は、今の設計の上では意味を持たない。</p>
+<p>T4 では、設計から変える。同じ形の未分化なブロックを並べ、どのブロックが何を担い、どうつながるかを、学習と進化に委ねる。問いは、そこに耳・記憶・演奏に当たる専門の部分が現れるか、そしてそれが壊れたときに別のブロックが役を引き受けるか、である。</p>
+
+<figure>
+<svg viewBox="0 0 720 260" role="img" aria-label="未分化のブロックから専門の部分が現れ、損傷したときに別のブロックが役を引き受ける様子">
+<defs><marker id="ar4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text class="t" x="110" y="22" text-anchor="middle">未分化の基盤</text>
+<text class="t" x="370" y="22" text-anchor="middle">専門の部分が現れる</text>
+<text class="t" x="615" y="22" text-anchor="middle">損傷と代償</text>
+<g id="grid0">
+<rect class="b-io" x="30" y="44" width="44" height="44" rx="6"/><rect class="b-io" x="88" y="44" width="44" height="44" rx="6"/><rect class="b-io" x="146" y="44" width="44" height="44" rx="6"/>
+<rect class="b-io" x="30" y="102" width="44" height="44" rx="6"/><rect class="b-io" x="88" y="102" width="44" height="44" rx="6"/><rect class="b-io" x="146" y="102" width="44" height="44" rx="6"/>
+<rect class="b-io" x="30" y="160" width="44" height="44" rx="6"/><rect class="b-io" x="88" y="160" width="44" height="44" rx="6"/><rect class="b-io" x="146" y="160" width="44" height="44" rx="6"/>
+</g>
+<text class="s m" x="110" y="232" text-anchor="middle">同じ形のブロック</text>
+<path class="ln" d="M206 124H262" marker-end="url(#ar4)"/>
+<text class="s m" x="234" y="104" text-anchor="middle">変わる課題</text>
+<text class="s m" x="234" y="150" text-anchor="middle">変わる身体</text>
+<text class="s m" x="234" y="168" text-anchor="middle">結合のコスト</text>
+<g>
+<rect class="b-l1" x="282" y="44" width="44" height="44" rx="6"/><rect class="b-l1" x="340" y="44" width="44" height="44" rx="6"/><rect class="b-l2" x="398" y="44" width="44" height="44" rx="6"/>
+<rect class="b-l1" x="282" y="102" width="44" height="44" rx="6"/><rect class="b-l2" x="340" y="102" width="44" height="44" rx="6"/><rect class="b-l2" x="398" y="102" width="44" height="44" rx="6"/>
+<rect class="b-l3" x="282" y="160" width="44" height="44" rx="6"/><rect class="b-l3" x="340" y="160" width="44" height="44" rx="6"/><rect class="b-l3" x="398" y="160" width="44" height="44" rx="6"/>
+<text class="s m" x="362" y="232" text-anchor="middle">耳・記憶・演奏に当たる部分？</text>
+</g>
+<path class="ln" d="M458 124H514" marker-end="url(#ar4)"/>
+<g>
+<rect class="b-l1" x="530" y="44" width="44" height="44" rx="6"/><rect class="b-l1" x="588" y="44" width="44" height="44" rx="6"/><rect class="b-l2" x="646" y="44" width="44" height="44" rx="6"/>
+<rect class="b-none" x="530" y="102" width="44" height="44" rx="6"/><path class="hand" d="M536 108L568 140M568 108L536 140" style="stroke-dasharray:none"/>
+<rect class="b-l1" x="588" y="102" width="44" height="44" rx="6"/><rect class="b-l2" x="646" y="102" width="44" height="44" rx="6"/>
+<rect class="b-l3" x="530" y="160" width="44" height="44" rx="6"/><rect class="b-l3" x="588" y="160" width="44" height="44" rx="6"/><rect class="b-l3" x="646" y="160" width="44" height="44" rx="6"/>
+<text class="s m" x="610" y="232" text-anchor="middle">耳のブロックを壊すと、別が引き受けるか</text>
+</g>
+<text class="s c-l1" x="300" y="252">緑：耳</text><text class="s c-l2" x="350" y="252">紫：記憶</text><text class="s c-l3" x="410" y="252">赤：演奏</text>
+</svg>
+<figcaption>図6　T4 の実験の形。同じ形の未分化なブロックから始め、変わる課題・身体・結合のコストの下で、専門の部分が現れるかを見る。今の設計では、部品が専用なので損傷と代償は起こりえない。</figcaption>
+</figure>
+
+<p>専門の部分が現れるかは、課題と身体の変わり方しだいになりそうである。目標が部分ごとに入れ替わる環境では、ネットワークが自然に部品に分かれ、目標が一つに固定されていると分かれにくいことが示されている（Kashtan &amp; Alon 2005）。結合にコストをかけると部品化が進む、という結果もある（Clune, Mouret &amp; Lipson 2013）。
+やまびこでは、曲が変わる、身体（B2）が変わる、耳に入る音の環境が変わる、といった変化を、どう組み合わせて与えるかが実験の設計になる。</p>
+<p>T4 は T2・T3 と密接に影響し合う。
+均質な設計では役割の分化そのものを学ぶ必要があり、T1 はさらに難しくなる。分化を促すには、どのブロックをいつ、どの目的で学ばせるかを調整する L2 が要るかもしれない。逆に、L2 の調整の仕方によって、どのような分化が現れるかが変わるかもしれない。
+脳が、均質な基盤に、育ち方のプリインストールと、神経修飾による学習の調整と、発達の順番を組み合わせていることの意味は、ここにある。</p>
+<p>本格的な T4 は、ツインの上でも計算が重い。小さなネットワークと短い演奏から始め、構造・学び方・身体の寸法を一つの進化のループ（M4）で同時に変えるのが現実的である。</p>
+
+<h2 id="s7">7．問いの置き場所</h2>
+<p>部品を育ててからつなぐ方法は、速く確実に動くものを作るには有効だった。上の層（L2〜L4）を設計者が手で、一度だけ担えば、下の層は単独で学べる。一方で、設計者が決めた部品の区切りは、そのまま学習の範囲を決める。耳はこう聞き、記憶はこう覚える、という区切りの中でしか、新しい解は生まれにくい。</p>
+<p>脳は、生まれつきの区切りを持ちながら、統合した全体として学び続け、損傷すれば区切りそのものを作り直す。その柔軟さを支えているのは、均質な基盤と、学習を調整する上の層と、それらを世代をまたいで育ててきた進化である。</p>
+<p>やまびこ1号がこの方向へ進むとすれば、問いは、上の層を一つずつ設計者の手から学習へ移せるか、になる。
+L1 を一体で学べるか（T1）。学習の調整を、まず近くの目標で、次に試行をまたいだ最適化で、学習に委ねられるか（T2・T3）。
+そして、区切りそのものを学習と進化に委ねたとき（T4）、この身体に固有の、設計者が想定しなかった分け方が現れるか。
+それが現れるなら、<a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/physical-ai-vision.md">身体を得たAIは、どのような個体になるのか</a> で考えた「身体に由来する個性」の、もう一つの現れ方になる。</p>
+
+<p class="foot">元の文書：<a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/integrated-learning.md">docs/integrated-learning.md</a>。ほかのページ：<a href="yamabiko-plan.html">計画と結果</a>、<a href="step8-flow.html">step8 の流れと記憶</a>、<a href="history.html">これまでの記録</a>。</p>
+</main>
+</body>
+</html>
