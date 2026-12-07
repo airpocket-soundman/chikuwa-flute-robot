@@ -23,7 +23,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from flute_rl.yamabiko.physical_plant import AudibleListener, DifferentiableMotorFlute, PhysicalPlantConfig
+from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig
 
 SR, HOP, FRAME = 16000, 160, 320
 FLUTE_MID = 220.0          # cents re A4: the middle of the yamabiko1 target range (-40..480)
@@ -161,28 +161,60 @@ class Agent(nn.Module):
         W = torch.cat([W[..., :1] / T, W[..., 1:]], 2)          # the mean, and the bumps
         idx = [torch.arange(T, device=code.device).add(h).clamp(max=T - 1) for h in self.cfg.look]
         r = [torch.einsum("bvk,tk->btv", W, keys[i]) for i in idx]
-        e0 = torch.zeros(keys.shape[1], device=code.device); e0[0] = 1.0
-        mean = torch.einsum("bvk,k->bv", W, e0)[:, None].expand(B, T, -1)
+        mean = W[..., 0][:, None].expand(B, T, -1)            # the read with the constant key
         return torch.cat(r + [mean], 2)
 
 
-def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None, device="cuda", detach_parts=()):
+def gate(x, p):
+    """Forward x unchanged; let only the fraction p of the gradient through (the part's plasticity).
+    ``p`` is a float or a 0-d tensor (a tensor keeps the CUDA graph the same for every value)."""
+    if not torch.is_tensor(p) and p == 1.0:
+        return x
+    return p * x + (1.0 - p) * x.detach()
+
+
+def draw(task: LabTask, plant, B: int, generator, device="cuda"):
+    """Everything random in one play, drawn before it: the rigs, the pitch noise and the drop-outs of hearing."""
+    params = plant.parameters(B, device, spread=task.spread, generator=generator)
+    noise = torch.randn(B, task.steps, device=device, generator=generator)
+    keep = torch.rand(B, task.steps, device=device, generator=generator) >= plant.config.dropout
+    return params, noise, keep
+
+
+def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None, device="cuda", detach_parts=(),
+            plasticity=None):
     """Listen to a batch of whistles and play them on rigs drawn around the twin.
 
     ``detach_parts``: parts whose output is cut from the whole-loop gradient (staged training: "ear", "memory").
+    ``plasticity``: {"ear": p, "memory": p}, how much of the gradient from downstream reaches the part (0 frozen
+    against it, 1 fully plastic); the forward pass is unchanged, the parts' own targets are not scaled.
     Returns a dict of losses and scores (torch scalars)."""
-    frames, cents, voiced, target = batch
-    B, T = cents.shape
     plant = plant or DifferentiableMotorFlute(plant_config())
-    keys = time_keys(T, agent.cfg.keys, device) if keys is None else keys
+    keys = time_keys(task.steps, agent.cfg.keys, device) if keys is None else keys
+    rand = draw(task, plant, batch[1].shape[0], generator, device)
+    return rollout(agent, batch, rand, keys, plant, detach_parts, plasticity)
+
+
+def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=None):
+    """The play itself, with every random draw given (``draw``): no host synchronisation, so a whole training
+    step can be captured as one CUDA graph (``GraphedTrainer``)."""
+    frames, cents, voiced, target = batch
+    params, noise, keep = rand
+    B, T = cents.shape
+    device = cents.device
     code = agent.hear(frames)
     ear_out = agent.ear_head(code)
+    plasticity = plasticity or {}
     if "ear" in detach_parts:
         code = code.detach()
+    elif "ear" in plasticity:
+        code = gate(code, plasticity["ear"])
     reads = agent.reads(code, keys)
     recall = agent.recall_head(reads)
     if "memory" in detach_parts:
         reads = reads.detach()
+    elif "memory" in plasticity:
+        reads = gate(reads, plasticity["memory"])
     # local losses
     wn = torch.where(voiced, (cents - WHISTLE_MID) / WHISTLE_SCALE, torch.zeros_like(cents))
     tn = torch.where(voiced, (target - FLUTE_MID) / FLUTE_SCALE, torch.zeros_like(target))
@@ -192,14 +224,15 @@ def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None
     recall_loss = (vf * F.smooth_l1_loss(recall[..., 0], tn, reduction="none", beta=.02)).sum() / vf.sum().clamp_min(1) + \
         F.binary_cross_entropy_with_logits(recall[..., 1], vf)
     # play
-    params = plant.parameters(B, device, spread=task.spread, generator=generator)
-    listener = AudibleListener(plant.config)
+    cfg = plant.config
+    Q = max(1, cfg.hearing_delay_steps + cfg.hearing_delay_jitter + 1)
+    index = (Q - 1 - params.hearing_delay_steps.clamp(0, Q - 1))[:, None]
+    hist_c = torch.zeros(B, Q, device=device)
+    hist_s = torch.zeros(B, Q, device=device, dtype=torch.bool)
     state = plant.initial_state(B, device)
-    lstate = listener.initial_state(B, device)
-    lstate.last_cents.fill_(plant.config.home_cents)
     h = torch.zeros(B, agent.cfg.hidden, device=device)
     pwm = torch.zeros(B, device=device)
-    heard = torch.full((B,), plant.config.home_cents, device=device)
+    heard = torch.full((B,), cfg.home_cents, device=device)
     valid = torch.zeros(B, device=device)
     played, probs, pwms = [], [], []
     for t in range(T):
@@ -210,7 +243,12 @@ def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None
         p = torch.sigmoid(o[:, 1])
         state = plant.step(state, pwm, params)
         c, sounding = plant.flute(state, p, params)
-        heard, v, lstate = listener.step(c, sounding, params, lstate, generator)
+        # what the robot hears (physical_plant.AudibleListener, with its noise drawn beforehand)
+        hist_c = torch.cat([hist_c[:, 1:], c[:, None]], 1)
+        hist_s = torch.cat([hist_s[:, 1:], sounding[:, None]], 1)
+        v = hist_s.gather(1, index)[:, 0] & keep[:, t]
+        now = hist_c.gather(1, index)[:, 0] + cfg.pitch_noise_cents * noise[:, t]
+        heard = torch.where(v, now, heard)
         valid = v.float()
         played.append(c); probs.append(p); pwms.append(pwm)
     played = torch.stack(played, 1); probs = torch.stack(probs, 1); pwms = torch.stack(pwms, 1)
@@ -220,10 +258,66 @@ def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None
     loss = (vf * (pitch_cost + (1 - probs)) + (1 - vf) * probs).mean()
     loss = loss + .02 * (pwms[:, 1:] - pwms[:, :-1]).abs().mean()
     with torch.no_grad():
-        good = voiced & (probs >= .5) & (err <= 25) & (played <= plant.config.overblow_cents)
+        good = voiced & (probs >= .5) & (err <= 25) & (played <= cfg.overblow_cents)
         score = good.float().sum() / vf.sum().clamp_min(1)
         cents_err = (err * vf).sum() / vf.sum().clamp_min(1)
         ear_err = ((ear_out[..., 0] - wn).abs() * WHISTLE_SCALE * vf).sum() / vf.sum().clamp_min(1)
         recall_err = ((recall[..., 0] - tn).abs() * FLUTE_SCALE * vf).sum() / vf.sum().clamp_min(1)
     return {"loss": loss, "ear_loss": ear_loss, "recall_loss": recall_loss, "score": score, "cents": cents_err,
             "ear_cents": ear_err, "recall_cents": recall_err}
+
+
+class GraphedTrainer:
+    """One training step (play, whole-loop loss + weighted part targets, backward, clip, Adam) captured once as a
+    CUDA graph and replayed: the play's 250 small steps cost one launch instead of thousands.  The batch, the
+    random draws, the part-target weights and the plasticity are copied into fixed tensors before every replay,
+    so the L2 part can change them between steps without capturing again."""
+
+    def __init__(self, agent, task, keys, plant, parameters, lr, batch_size, generator, detach_parts=(),
+                 plastic=("ear", "memory"), warmup=3, device="cuda"):
+        self.agent, self.task, self.keys, self.plant = agent, task, keys, plant
+        self.parameters = list(parameters)
+        self.detach_parts = detach_parts
+        self.opt = torch.optim.Adam(self.parameters, lr, capturable=True)
+        g = generator
+        self.batch = [x.clone() for x in synth_batch(task, batch_size, g, device)]
+        params, noise, keep = draw(task, plant, batch_size, g, device)
+        self.params = params
+        self.noise, self.keep = noise.clone(), keep.clone()
+        self.weights = torch.zeros(2, device=device)
+        self.plasticity = torch.ones(2, device=device)
+        self.plastic = tuple(plastic)
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            for _ in range(warmup):                       # real steps (Adam's state is built here)
+                self.opt.zero_grad(set_to_none=True)
+                self._body()
+        torch.cuda.current_stream().wait_stream(side)
+        self.opt.zero_grad(set_to_none=True)
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph):
+            self.out = self._body()
+
+    def _body(self):
+        plast = {name: self.plasticity[i] for i, name in enumerate(("ear", "memory")) if name in self.plastic}
+        out = rollout(self.agent, self.batch, (self.params, self.noise, self.keep), self.keys, self.plant,
+                      self.detach_parts, plast)
+        loss = out["loss"] + self.weights[0] * out["ear_loss"] + self.weights[1] * out["recall_loss"]
+        loss.backward(inputs=self.parameters)          # only into what this trainer trains
+        torch.nn.utils.clip_grad_norm_(self.parameters, 1.0)
+        self.opt.step()
+        return out
+
+    def step(self, batch, rand, weights=(0.0, 0.0), plasticity=(1.0, 1.0)):
+        for dst, src in zip(self.batch, batch):
+            dst.copy_(src)
+        params, noise, keep = rand
+        for name, value in vars(params).items():
+            if torch.is_tensor(value):
+                getattr(self.params, name).copy_(value)
+        self.noise.copy_(noise); self.keep.copy_(keep)
+        self.weights.copy_(torch.as_tensor(weights, dtype=torch.float32))
+        self.plasticity.copy_(torch.as_tensor(plasticity, dtype=torch.float32))
+        self.graph.replay()
+        return self.out

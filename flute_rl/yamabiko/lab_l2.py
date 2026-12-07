@@ -1,6 +1,10 @@
 """L2 for the small Yamabiko (docs/layers-lab.md): a part that sets how L1 learns, grown the way L1's parts were
 grown - with a near target that can be measured inside one run.
 
+With ``plastic=True`` it also opens and shuts each part's plasticity against the whole-loop gradient (0, 0.1 or 1
+of the gradient from downstream reaches the ear / the memory), as neuromodulation and critical periods open and
+shut plasticity region by region; staged training is the case where the designer shuts it by hand.
+
 ``WeightRegulator`` chooses, every ``interval`` training steps, the weight of each part target the designer
 supplies (the ear's pitch, the memory's recall: plan イ) from a few levels.  It is a small network trained during
 the run by policy gradient; its reward is the near target "how much the whole-loop loss fell over the interval",
@@ -16,15 +20,18 @@ import torch
 from torch import nn
 
 LEVELS = (0.0, .3, 1.0, 3.0)
+PLASTICITY = (0.0, .1, 1.0)     # how much of the whole-loop gradient reaches the part
 
 
 class WeightRegulator(nn.Module):
-    def __init__(self, parts=("ear", "memory"), levels=LEVELS, hidden=16, lr=.05, entropy=.01, seed=0):
+    def __init__(self, parts=("ear", "memory"), levels=LEVELS, hidden=16, lr=.05, entropy=.01, seed=0, plastic=False):
         super().__init__()
         self.parts, self.levels = tuple(parts), torch.tensor(levels)
+        self.plastic_levels = torch.tensor(PLASTICITY) if plastic else None
         n = len(self.parts)
-        self.features = 3 + 2 * n
-        self.net = nn.Sequential(nn.Linear(self.features, hidden), nn.Tanh(), nn.Linear(hidden, n * len(levels)))
+        self.features = 3 + 2 * n + (n if plastic else 0)
+        outs = n * len(levels) + (n * len(PLASTICITY) if plastic else 0)
+        self.net = nn.Sequential(nn.Linear(self.features, hidden), nn.Tanh(), nn.Linear(hidden, outs))
         with torch.no_grad():
             self.net[-1].weight.mul_(.1); self.net[-1].bias.zero_()
         self.opt = torch.optim.Adam(self.net.parameters(), lr)
@@ -32,19 +39,30 @@ class WeightRegulator(nn.Module):
         self.g = torch.Generator().manual_seed(seed)
         self.baseline, self.pending = None, None
         self.weights = {p: 1.0 for p in self.parts}
+        self.plasticity = {p: 1.0 for p in self.parts}
 
     def state(self, frac, whole, progress, part_losses):
         x = [math.log(max(whole, 1e-4)), frac, progress * 10]
         x += [math.log(max(part_losses[p], 1e-4)) / 3 for p in self.parts]
         x += [self.weights[p] / 3 for p in self.parts]
+        if self.plastic_levels is not None:
+            x += [self.plasticity[p] for p in self.parts]
         return torch.tensor(x, dtype=torch.float32)
 
     def decide(self, x):
-        logits = self.net(x).view(len(self.parts), len(self.levels))
-        dist = torch.distributions.Categorical(logits=logits)
+        n, k = len(self.parts), len(self.levels)
+        out = self.net(x)
+        dist = torch.distributions.Categorical(logits=out[:n * k].view(n, k))
         choice = torch.multinomial(dist.probs, 1, generator=self.g)[:, 0]
-        self.pending = (dist.log_prob(choice).sum(), dist.entropy().sum())
+        logp, ent = dist.log_prob(choice).sum(), dist.entropy().sum()
         self.weights = {p: float(self.levels[c]) for p, c in zip(self.parts, choice)}
+        if self.plastic_levels is not None:
+            m = len(self.plastic_levels)
+            pd = torch.distributions.Categorical(logits=out[n * k:].view(n, m))
+            pc = torch.multinomial(pd.probs, 1, generator=self.g)[:, 0]
+            logp, ent = logp + pd.log_prob(pc).sum(), ent + pd.entropy().sum()
+            self.plasticity = {p: float(self.plastic_levels[c]) for p, c in zip(self.parts, pc)}
+        self.pending = (logp, ent)
         return dict(self.weights)
 
     def learn(self, reward):
