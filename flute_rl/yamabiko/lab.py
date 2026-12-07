@@ -2,7 +2,7 @@
 regulates learning, and optimising it across runs) and T4 (structure grown from uniform blocks).
 
 One episode: the robot listens to a synthetic whistle (16 kHz, 20 ms frames every 10 ms), then plays it back on the
-differentiable twin (PhysicalPlantConfig.yamabiko1) at the same timing, transposed so that the phrase's middle note
+differentiable twin (PhysicalPlantConfig.yamabiko1) at the same timing, transposed so that the mean of its notes
 sits in the middle of the flute.  The parts have the roles of step8's (ear, write-in memory, actuator with valve),
 but are small enough that a whole training run takes minutes on one GPU, so that many runs can be compared.
 
@@ -32,7 +32,7 @@ WHISTLE_MID, WHISTLE_SCALE = 1500.0, 1000.0
 
 
 def plant_config(**kw):
-    return PhysicalPlantConfig.yamabiko1(soft_deadband=.05, **kw)
+    return PhysicalPlantConfig.yamabiko1(soft_deadband=.15, **kw)
 
 
 @dataclass
@@ -65,10 +65,13 @@ def synth_batch(task: LabTask, batch: int, generator: torch.Generator, device="c
             if torch.rand(1, generator=cpu).item() < task.rest:
                 t += int(torch.randint(3, 15, (1,), generator=cpu))
     voiced = ~torch.isnan(cents)
-    # target: the phrase moved so that the middle of its range sits in the middle of the flute
+    # target: the phrase moved so that the mean of its notes (per frame) sits in the middle of the flute, then
+    # nudged back inside the flute's range if a note would fall outside it
+    mean = torch.where(voiced, cents, torch.zeros_like(cents)).sum(1) / voiced.sum(1).clamp_min(1)
     lo_n = torch.where(voiced, cents, torch.full_like(cents, 1e9)).min(1).values
     hi_n = torch.where(voiced, cents, torch.full_like(cents, -1e9)).max(1).values
-    shift = FLUTE_MID - (lo_n + hi_n) / 2
+    shift = FLUTE_MID - mean
+    shift = shift - (hi_n + shift - 470).clamp_min(0) + (-30 - (lo_n + shift)).clamp_min(0)
     target = cents + shift[:, None]
     cents, voiced, target = cents.to(device), voiced.to(device), target.to(device)
     # audio on the device
@@ -98,20 +101,24 @@ def synth_batch(task: LabTask, batch: int, generator: torch.Generator, device="c
     return frames, cents, voiced, target
 
 
-def time_keys(T: int, dims: int = 48, device="cuda"):
-    """Fixed keys for the memory: a constant, then cos/sin of the time at a range of rates (T, dims)."""
+def time_keys(T: int, dims: int = 126, device="cuda"):
+    """Fixed keys for the memory (T, dims): a constant (the phrase's mean), then bumps in time, one every
+    T / (dims - 1) frames, like place cells.  Neighbouring times share a key in part, distant times not at all,
+    so the read W k_t is a local average of what was written around t."""
     t = torch.arange(T, device=device, dtype=torch.float32)[:, None]
-    half = (dims - 1) // 2
-    rates = torch.exp(torch.linspace(math.log(.004), math.log(.6), half, device=device))
-    k = torch.cat([torch.ones(T, 1, device=device), torch.cos(t * rates), torch.sin(t * rates)], 1)
-    return k[:, :dims] / math.sqrt(dims)
+    centres = torch.linspace(0, T - 1, dims - 1, device=device)
+    width = (T - 1) / (dims - 2)
+    bumps = torch.exp(-.5 * ((t - centres) / width) ** 2)
+    bumps = bumps / bumps.pow(2).sum(1, keepdim=True).sqrt()
+    const = torch.full((T, 1), 1.0, device=device)
+    return torch.cat([const, bumps], 1)
 
 
 @dataclass
 class AgentConfig:
     code: int = 64
     value: int = 32
-    keys: int = 48
+    keys: int = 126
     hidden: int = 96
     look: tuple = (0, 3, 6, 10, 16)
 
@@ -150,7 +157,8 @@ class Agent(nn.Module):
         """Write every frame, then read at t + look for every t, and the mean (B, T, reads)."""
         B, T, _ = code.shape
         v = self.value(code)                                     # (B, T, V)
-        W = torch.einsum("btv,tk->bvk", v, keys) / T * keys.shape[1]
+        W = torch.einsum("btv,tk->bvk", v, keys)
+        W = torch.cat([W[..., :1] / T, W[..., 1:]], 2)          # the mean, and the bumps
         idx = [torch.arange(T, device=code.device).add(h).clamp(max=T - 1) for h in self.cfg.look]
         r = [torch.einsum("bvk,tk->btv", W, keys[i]) for i in idx]
         e0 = torch.zeros(keys.shape[1], device=code.device); e0[0] = 1.0
@@ -208,7 +216,8 @@ def episode(agent: Agent, task: LabTask, batch, generator, plant=None, keys=None
     played = torch.stack(played, 1); probs = torch.stack(probs, 1); pwms = torch.stack(pwms, 1)
     err = (played - torch.where(voiced, target, played)).abs()
     pitch_cost = F.smooth_l1_loss(err / 100, torch.zeros_like(err), reduction="none", beta=.25)
-    loss = (vf * (probs * pitch_cost + (1 - probs) * 1.0) + (1 - vf) * probs * 1.0).mean()
+    # the pitch the plunger is at counts on every voiced frame, open or closed; the valve: open on notes, shut on rests
+    loss = (vf * (pitch_cost + (1 - probs)) + (1 - vf) * probs).mean()
     loss = loss + .02 * (pwms[:, 1:] - pwms[:, :-1]).abs().mean()
     with torch.no_grad():
         good = voiced & (probs >= .5) & (err <= 25) & (played <= plant.config.overblow_cents)

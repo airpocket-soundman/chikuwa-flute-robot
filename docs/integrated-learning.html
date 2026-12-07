@@ -279,6 +279,34 @@ svg .m{fill:var(--muted)}
 <p>上の層の目的は、下の層の振る舞いを通してしか定義できない。だから一緒に動かすほかない。代償として、計算量は掛け算で増える。自然界は、これを膨大な個体数と長い時間でまかなってきた。</p>
 <p>L4 は、いきなり高度な構造を作るのではなく、汎用的で未分化な基盤から進化する必要があるかもしれない。生物では、遺伝子が重複してから役割が分かれる。皮質の領域も入ってくる信号によって性質が決まり、視覚の入力を聴覚の皮質につなぎ替えると、そこが視覚の性質を持つようになる（von Melchner, Pallas &amp; Sur 2000）。機械学習でも、一つの密なモデルを複製して専門家の集まり（MoE）に分け、そこから専門化させる方法がある（sparse upcycling、Komatsuzaki ら 2022）。</p>
 
+<h3>デバイスの目標から、下の層の目標へ</h3>
+<p>どの層も、デバイスの目標（何のための機械か、どんな制約の中で動くか）そのものは作らない。外から与えられる。自然界では生き残りが暗黙の目標であり、やまびこでは人が与える。
+L4 は、この目標で直接評価される、いちばん外側の層である。目標を、構造と、下の層それぞれが使える目標へ翻訳して埋め込む。</p>
+
+<figure>
+<svg viewBox="0 0 720 330" role="img" aria-label="デバイスの目標が L4 から L1 へ、各層の目標に翻訳されていく図">
+<defs><marker id="ar6" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect class="b-io" x="150" y="10" width="420" height="44" rx="8"/><text class="t c-io" x="360" y="37" text-anchor="middle">人：デバイスの目標（口笛を、この身体で吹き返す）</text>
+<path class="ln" d="M360 56V72" marker-end="url(#ar6)"/>
+<rect class="b-l4" x="150" y="76" width="420" height="50" rx="8"/><text class="t c-l4" x="166" y="98">L4</text><text class="s c-l4" x="200" y="98">評価：デバイスの目標そのもの</text><text class="s c-l4" x="200" y="116">決める：部品の区切り、部品の学ぶ目的（部品の目標）</text>
+<path class="ln" d="M360 128V142" marker-end="url(#ar6)"/>
+<rect class="b-l3" x="150" y="146" width="420" height="50" rx="8"/><text class="t c-l3" x="166" y="168">L3</text><text class="s c-l3" x="200" y="168">評価：学習を終えた L1 の最終成績</text><text class="s c-l3" x="200" y="186">決める：学び方の規則（L2 のつまみ）</text>
+<path class="ln" d="M360 198V212" marker-end="url(#ar6)"/>
+<rect class="b-l2" x="150" y="216" width="420" height="50" rx="8"/><text class="t c-l2" x="166" y="238">L2</text><text class="s c-l2" x="200" y="238">評価：近くの目標（学習の進み具合）</text><text class="s c-l2" x="200" y="256">決める：何をどれだけ、いつ学ばせるか</text>
+<path class="ln" d="M360 268V282" marker-end="url(#ar6)"/>
+<rect class="b-l1" x="150" y="286" width="420" height="40" rx="8"/><text class="t c-l1" x="166" y="311">L1</text><text class="s c-l1" x="200" y="311">評価：全体の目標と部品の目標　決める：重み</text>
+<text class="s m" x="590" y="100">遅い・回数が少ない</text>
+<text class="s m" x="590" y="118">デバイスの目標に近い</text>
+<text class="s m" x="590" y="300">速い・すぐ測れる</text>
+<text class="s m" x="590" y="318">代わりの目標</text>
+<path class="ln" d="M640 126V280" marker-end="url(#ar6)"/>
+</svg>
+<figcaption>図4　デバイスの目標は外から与えられ、L4 が構造と下の層の目標へ翻訳する。上の層ほどデバイスの目標に近い量で評価されるが、評価は遅く回数も少ない。</figcaption>
+</figure>
+
+<p>部品の目標（耳には音程を当てさせる、記憶には楽譜を思い出させる）を考えるのは、L2 ではなく L3・L4 の役目である。良い目標かどうかは学習を最後まで回した結果でしか分からず、目標は部品の区切りを前提にするからである。脳でも、領域ごとの学ぶ目的（入力を予測する、報酬と予想の差を学ぶ）は、場所や発達の時期によって異なり、生まれつき決まっていると考えられている（Marblestone, Wayne &amp; Kording 2016）。</p>
+<p>完成形では、人はデバイスの目標を L4 に与えるだけで、L4〜L1 の学習が回る。デバイスの目標を変えれば（鳥との会話、口笛言語など）、同じ L3〜L1 の仕組みのまま、L4 が違う構造を作るはずである。</p>
+
 <h3>上の層を、設計者が手で担う</h3>
 <p>やまびこ1号の L1 は、完成している。それを可能にしたのは、L2〜L4 の役を設計者（人と Claude）が手で、一度だけ担ったことである。</p>
 
@@ -313,7 +341,7 @@ svg .m{fill:var(--muted)}
 <path class="ln" d="M610 102L632 92" marker-end="url(#ar3)"/>
 </g>
 </svg>
-<figcaption>図4　今は L2〜L4 を設計者が手で担い（赤い点線）、L1 だけを学習で作った。テーマ T1〜T4 は、それを下から一つずつ学習へ移していく道筋になる。</figcaption>
+<figcaption>図5　今は L2〜L4 を設計者が手で担い（赤い点線）、L1 だけを学習で作った。テーマ T1〜T4 は、それを下から一つずつ学習へ移していく道筋になる。</figcaption>
 </figure>
 
 <ul>
@@ -355,6 +383,7 @@ svg .m{fill:var(--muted)}
 また、脳では L2 が学習の内側で働き、L3・L4 は進化が担うが、やまびこ1号では L2〜L4 のすべてを設計者が外から担っている。</p>
 
 <h2 id="s6">6．テーマ（T・M・B）</h2>
+<p>検証は、下の層から一つずつ学習へ移す順に進める（8 節）。今は L3・L4 を人が担い、まず L2（T2）を学習へ移している。</p>
 <p>テーマは、層に対応する <b>T1〜T4</b>、それを実現するための手法 <b>M1〜M4</b>、学ぶ身体についての前提 <b>B1・B2</b> に分ける。
 デジタルツインがあるので、どれも PC の上で検証できる。微分できるツインがあり、128 台を並べた学習もすでに回っている。シミュレーターの身体と実機の身体は、等価に扱う。</p>
 
@@ -384,7 +413,7 @@ svg .m{fill:var(--muted)}
 <text class="t c-io" x="386" y="344">B2　身体と一緒に進化させる</text>
 <text class="s c-io" x="386" y="366">笛の長さ・ファンの強さも対象（T4）</text>
 </svg>
-<figcaption>図5　テーマ T1〜T4 は層に対応し、下から順に依存する。手法 M1〜M4 は線でつないだテーマに使う。B1・B2 は、どの身体の上で学ぶかという前提。</figcaption>
+<figcaption>図6　テーマ T1〜T4 は層に対応し、下から順に依存する。手法 M1〜M4 は線でつないだテーマに使う。B1・B2 は、どの身体の上で学ぶかという前提。</figcaption>
 </figure>
 
 <h3>主なテーマ（T）</h3>
@@ -467,7 +496,7 @@ svg .m{fill:var(--muted)}
 </g>
 <text class="s c-l1" x="300" y="252">緑：耳</text><text class="s c-l2" x="350" y="252">紫：記憶</text><text class="s c-l3" x="410" y="252">赤：演奏</text>
 </svg>
-<figcaption>図6　T4 の実験の形。同じ形の未分化なブロックから始め、変わる課題・身体・結合のコストの下で、専門の部分が現れるかを見る。今の設計では、部品が専用なので損傷と代償は起こりえない。</figcaption>
+<figcaption>図7　T4 の実験の形。同じ形の未分化なブロックから始め、変わる課題・身体・結合のコストの下で、専門の部分が現れるかを見る。今の設計では、部品が専用なので損傷と代償は起こりえない。</figcaption>
 </figure>
 
 <p>専門の部分が現れるかは、課題と身体の変わり方しだいになりそうである。目標が部分ごとに入れ替わる環境では、ネットワークが自然に部品に分かれ、目標が一つに固定されていると分かれにくいことが示されている（Kashtan &amp; Alon 2005）。結合にコストをかけると部品化が進む、という結果もある（Clune, Mouret &amp; Lipson 2013）。
@@ -486,18 +515,26 @@ L1 を一体で学べるか（T1）。学習の調整を、まず近くの目標
 それが現れるなら、<a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/physical-ai-vision.md">身体を得たAIは、どのような個体になるのか</a> で考えた「身体に由来する個性」の、もう一つの現れ方になる。</p>
 
 <h2 id="s8">8．開発・検証計画（2026-12-07 開始）</h2>
-<p>T1〜T4 を、やまびこ1号のデジタルツインの上で確かめる。詳しい記録は <a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/layers-lab.md">docs/layers-lab.md</a>。</p>
+<p>四つの層を、やまびこ1号のデジタルツインの上で確かめる。詳しい記録は <a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/layers-lab.md">docs/layers-lab.md</a>。</p>
 
-<h3>小さなやまびこを作る理由</h3>
-<p>上の層の良し悪しは、下の層を回した結果でしか測れない（図3）。L3 の評価には学習を何回も回す必要があり、L4 ではさらにその外側を回す。
-今の step8 は、部品ごとの学習だけで数時間かかり、これを何十回も回すことはできない。
-そこで、役割は step8 と同じで、学習の一回が数分〜十数分で終わる <b>小さなやまびこ</b>（<code>flute_rl/yamabiko/lab.py</code>）を作った。</p>
+<h3>下の層から一つずつ学習へ移す</h3>
+<p>今は、L4（部品の区切りと部品の目標）と L3（学び方の規則の選択）を設計者が手で担い、L1 は学習で完成している（図5）。一度に全部を学習へ移すのは難しいので、下から一つずつ移す。</p>
+<table>
+<tr><th>段階</th><th>学習へ移すもの</th><th>中身</th><th>状況</th></tr>
+<tr><td class="id">1</td><td><span class="key k2">L2</span></td><td>設計者が与えた部品の目標の、重みと外す時期を、L2 が学習の進み具合を見て決める（イ）。E2E では学べない学習を、設計者の手の規則なしで成功させる</td><td>実行中</td></tr>
+<tr><td class="id">2</td><td>L3・L4 の一部</td><td>部品の目標を、役割の知識を使わない汎用のもの（次の音を予測する、PWM から出る音を予測する）に替える（ウ）</td><td>1 の後</td></tr>
+<tr><td class="id">3</td><td><span class="key k3">L3</span></td><td>学び方の規則を、学習の試行をまたいで選ぶ（集団で育てる方法）。そのために学習の一回を速くする</td><td>2 の後</td></tr>
+<tr><td class="id">4</td><td><span class="key k4">L4</span></td><td>構造そのものを、均質なブロックと学習できる接続の重みから組み立てる。変わる課題・身体・結合のコストを与える</td><td>最後</td></tr>
+</table>
+<p>アとして、部品の目標を使わず、学習率や探索の揺らし方など学び方だけを調整する形も、途中の比較に置く。</p>
 
+<h3>小さなやまびこ</h3>
+<p>上の層の良し悪しは、下の層を回した結果でしか測れない（図3）。step8 は学習に数時間かかり、何十回も回せない。そこで、役割は step8 と同じで、学習の一回が 20〜40 分で終わる <b>小さなやまびこ</b>（<code>flute_rl/yamabiko/lab.py</code>）を作った。</p>
 <table>
 <tr><th></th><th>step8</th><th>小さなやまびこ</th></tr>
 <tr><td>お手本</td><td>人や合成の口笛</td><td>GPU で合成した口笛（2.5 秒、16 kHz、ビブラート・休符・息の雑音つき）</td></tr>
 <tr><td>耳</td><td>畳み込み、音程 128 区分</td><td>畳み込み、符号 64</td></tr>
-<tr><td>記憶</td><td>書き込み式 W ← W + v kᵀ</td><td>同じ形。時刻の鍵は固定、値は耳の符号から NN で作る。先読み 5 か所と、曲全体の平均を読む</td></tr>
+<tr><td>記憶</td><td>書き込み式 W ← W + v kᵀ</td><td>同じ形。時刻の鍵は時刻ごとの局所的なこぶと、曲全体の平均の鍵。先読み 5 か所と平均を読む</td></tr>
 <tr><td>演奏</td><td>GRU、PWM と弁</td><td>GRU（96）、PWM と弁の確率</td></tr>
 <tr><td>身体</td><td colspan="2">同じ微分できるツイン（yamabiko1）。機体のばらつき ±12 %、聞こえる音程の遅れ・雑音・途切れつき</td></tr>
 <tr><td>課題</td><td colspan="2">聞いた口笛を、笛の音域へ移して同じタイミングで吹く</td></tr>
@@ -518,27 +555,16 @@ L1 を一体で学べるか（T1）。学習の調整を、まず近くの目標
 <rect class="b-l2 dash" x="120" y="20" width="140" height="44" rx="8"/><text class="s c-l2" x="190" y="38" text-anchor="middle">部品の目標</text><text class="s c-l2" x="190" y="55" text-anchor="middle">口笛の音程・鳴っているか</text>
 <rect class="b-l2 dash" x="262" y="20" width="136" height="44" rx="8"/><text class="s c-l2" x="330" y="38" text-anchor="middle">部品の目標</text><text class="s c-l2" x="330" y="55" text-anchor="middle">目標の音程・鳴らすか</text>
 <path class="ln dash" d="M190 66V108"/><path class="ln dash" d="M330 66V108"/>
-<text class="s m" x="190" y="200" text-anchor="middle">段階学習と足場だけが使う（点線）</text>
+<text class="s m" x="190" y="200" text-anchor="middle">部品の目標は点線（設計者が L4 として与える）</text>
 </svg>
-<figcaption>図7　小さなやまびこ。聞く間に耳の符号を記憶へ書き込み、吹く間は記憶を先読みしながら、聞こえた音程を頼りにツインを動かす。一体の学習は右下の全体の目標だけを使う。</figcaption>
+<figcaption>図8　小さなやまびこ。聞く間に耳の符号を記憶へ書き込み、吹く間は記憶を先読みしながら、聞こえた音程を頼りにツインを動かす。E2E の学習は右下の全体の目標だけを使う。</figcaption>
 </figure>
 
-<h3>開発の段階</h3>
-<table>
-<tr><th>段階</th><th>中身</th><th>できたら決めること</th><th>状況</th></tr>
-<tr><td class="id">0</td><td>小さなやまびこ（合成の口笛、耳・記憶・演奏、ツイン、全体と部品の目標、成績）</td><td>—</td><td>できた</td></tr>
-<tr><td class="id">1 <span class="key k1">T1</span></td><td>同じネットワーク・同じ演奏の回数で、段階学習と一体の学習を比べる（下の表）</td><td>一体で学べるか。足場（M1）は効くか。T2 で調整すべきつまみはどれか</td><td>実行中</td></tr>
-<tr><td class="id">2 <span class="key k2">T2</span></td><td>部品ごとの学習率、全体と部品の目標の配分、足場を外す速さを、学習の進み具合（近くの目標、M3）で調整する仕組み</td><td>近くの目標だけで、手で決めた時間割に勝てるか</td><td>T1 の後</td></tr>
-<tr><td class="id">3 <span class="key k3">T3</span></td><td>T2 の仕組みのつまみを、学習の試行の最終成績で選ぶ（集団で育てる方法、M4）。そのために学習の一回を速くする（CUDA graph、集団を一つの batch に）</td><td>目先の改善への偏りと、部品どうしの継ぎ目が外れるか</td><td>T2 の後</td></tr>
-<tr><td class="id">4 <span class="key k4">T4</span></td><td>耳・記憶・演奏の区切りをなくし、同じ形のブロックと学習できる接続の重みに置き換える。T3 と同じ進化のループで、構造と学び方を一緒に変える。変わる課題・身体（B2）・結合のコストを与える</td><td>役割は分かれるか。壊したとき別のブロックが引き受けるか</td><td>T3 と並行して設計</td></tr>
-<tr><td class="id">5</td><td>分かったことを step8 と実機へ戻す</td><td>今の作り方のどこを学習に委ねるか</td><td>最後</td></tr>
-</table>
-
-<h3>T1 の実験：五つの学び方</h3>
-<p>同じネットワークで、演奏の回数（1 回 = 64 本を聞いて吹く）を 1200 回にそろえ、学び方だけを変える（<code>scripts/lab_t1.py</code>）。</p>
+<h3>環境の確認：E2E では学べず、設計者の規則なら学べる</h3>
+<p>同じネットワーク、同じ演奏の回数（1200 回、1 回 = 64 本を聞いて吹く）で、学習の規則だけを変えた（<code>scripts/lab_t1.py</code>、seed 0）。</p>
 
 <figure>
-<svg viewBox="0 0 720 250" role="img" aria-label="T1 の五つの学び方の時間割">
+<svg viewBox="0 0 720 250" role="img" aria-label="五つの学習の規則の時間割">
 <text class="s m" x="130" y="18">学習の始め</text><text class="s m" x="700" y="18" text-anchor="end">終わり（演奏 1200 回）</text>
 <text class="t" x="10" y="48">staged</text>
 <rect class="b-l1" x="130" y="32" width="70" height="26" rx="4"/><text class="s c-l1" x="165" y="50" text-anchor="middle">耳</text>
@@ -549,7 +575,7 @@ L1 を一体で学べるか（T1）。学習の調整を、まず近くの目標
 <rect class="b-l1" x="204" y="76" width="70" height="26" rx="4"/><text class="s c-l1" x="239" y="94" text-anchor="middle">記憶</text>
 <rect class="b-l1" x="278" y="76" width="292" height="26" rx="4"/><text class="s c-l1" x="424" y="94" text-anchor="middle">演奏</text>
 <rect class="b-l3" x="574" y="76" width="126" height="26" rx="4"/><text class="s c-l3" x="637" y="94" text-anchor="middle">全体で微調整</text>
-<text class="t" x="10" y="136">one</text>
+<text class="t" x="10" y="136">one（E2E）</text>
 <rect class="b-l3" x="130" y="120" width="570" height="26" rx="4"/><text class="s c-l3" x="415" y="138" text-anchor="middle">全部を、全体の目標だけで</text>
 <text class="t" x="10" y="180">scaffold</text>
 <rect class="b-l3" x="130" y="164" width="570" height="26" rx="4"/><text class="s c-l3" x="560" y="182" text-anchor="middle">全体の目標</text>
@@ -557,19 +583,38 @@ L1 を一体で学べるか（T1）。学習の調整を、まず近くの目標
 <text class="t" x="10" y="224">joint</text>
 <rect class="b-l3" x="130" y="208" width="570" height="26" rx="4"/><text class="s c-l3" x="415" y="226" text-anchor="middle">全体の目標 ＋ 部品の目標（最後まで）</text>
 </svg>
-<figcaption>図8　T1 の五つの学び方。緑は部品ごとの学習、赤は全体の目標での学習、紫は部品の目標（足場）。staged が今のやまびこの作り方、one が T1 そのもの、scaffold が手法 M1。</figcaption>
+<figcaption>図9　比べた五つの学習の規則。緑は部品ごとの学習、赤は全体の目標での学習、紫は部品の目標（足場）。</figcaption>
 </figure>
 
 <table>
-<tr><th>学び方</th><th>中身</th><th>対応</th></tr>
-<tr><td class="id">staged</td><td>耳を音程で → 記憶を楽譜で（耳は固定）→ 演奏をツインの上で（耳と記憶は固定）</td><td>今のやまびこの作り方。L2〜L4 を設計者が担う</td></tr>
-<tr><td class="id">one</td><td>全部をランダムな初期値から、全体の目標だけで</td><td>T1 そのもの</td></tr>
-<tr><td class="id">scaffold</td><td>one に部品の目標を足し、前半で 0 まで下げる</td><td>手法 M1（発達の足場）</td></tr>
-<tr><td class="id">joint</td><td>one に部品の目標を最後まで足す</td><td>多目的の学習</td></tr>
-<tr><td class="id">finetune</td><td>staged の後、全体の目標で全部を微調整</td><td>step8b のやり方</td></tr>
+<tr><th>学習の規則</th><th>中身</th><th>±25 cent 以内</th><th>音程の誤差</th></tr>
+<tr><td class="id">one（E2E）</td><td>全部をランダムな初期値から、全体の目標だけで</td><td><b>0.000</b>（原点から動かない）</td><td>301 cent</td></tr>
+<tr><td class="id">staged</td><td>耳 → 記憶 → 演奏の順に、前の部品を固定して学ぶ。今のやまびこの作り方</td><td>0.208</td><td>83 cent</td></tr>
+<tr><td class="id">scaffold</td><td>one に部品の目標を足し、前半で 0 まで下げる</td><td><b>0.212</b></td><td>83 cent</td></tr>
+<tr><td class="id">finetune</td><td>staged の後、全体の目標で全部を微調整（step8b のやり方）</td><td>0.191（途中の最高 0.216）</td><td>87 cent</td></tr>
+<tr><td class="id">joint</td><td>one に部品の目標を最後まで足す</td><td>0.109</td><td>123 cent</td></tr>
 </table>
-<p><b>全体の目標</b>（一体の学習が使う唯一の信号）は「お手本どおりに鳴ったか」。鳴らすべき所では「弁を開ける確率 × 音程の誤差 ＋ 閉じる確率 × 1」、休む所では「開ける確率 × 1」。
-<b>成績</b>は、鳴らすべき時間のうち、弁が開いていて ±25 cent 以内だった割合。決まった口笛 256 本と機体で測る。結果はここと docs/layers-lab.md に追記する。</p>
+<p>L1 の構造もデータも同じで、学習の規則しだいで「まったく学べない」から「学べる」まで変わる。E2E は、最初にプランジャーを動かす経験に出会えない（一体で学ぶ難しさの ④）。部品の目標を足場として与え、途中で外す規則なら学べる。外さずに残すと、部品の目標と全体の目標が引っ張り合って悪くなる。
+<b>L2 に求めるのは、この規則を設計者の代わりに作り、E2E の学習を成功させることである。</b></p>
+
+<h3>L2 の最初の部品：部品の目標の重みを、伸びで決める</h3>
+<figure>
+<svg viewBox="0 0 720 220" role="img" aria-label="L2 の部品が、学習の進み具合を報酬にして部品の目標の重みを選ぶ流れ">
+<defs><marker id="ar7" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect class="b-l2" x="20" y="70" width="190" height="80" rx="10"/><text class="t c-l2" x="115" y="98" text-anchor="middle">L2 の部品（小さな NN）</text><text class="s c-l2" x="115" y="120" text-anchor="middle">耳・記憶の目標の重みを</text><text class="s c-l2" x="115" y="138" text-anchor="middle">0 / 0.3 / 1 / 3 から選ぶ</text>
+<rect class="b-l1" x="270" y="70" width="190" height="80" rx="10"/><text class="t c-l1" x="365" y="98" text-anchor="middle">L1 を 25 回学習</text><text class="s c-l1" x="365" y="120" text-anchor="middle">全体の目標</text><text class="s c-l1" x="365" y="138" text-anchor="middle">＋ 重み × 部品の目標</text>
+<rect class="b-io" x="520" y="70" width="180" height="80" rx="10"/><text class="t c-io" x="610" y="98" text-anchor="middle">近くの目標</text><text class="s c-io" x="610" y="120" text-anchor="middle">決まった口笛 32 本で</text><text class="s c-io" x="610" y="138" text-anchor="middle">全体の目標が減った量</text>
+<path class="ln" d="M212 110H268" marker-end="url(#ar7)"/><path class="ln" d="M462 110H518" marker-end="url(#ar7)"/>
+<path class="ln" d="M610 152V190H115V152" marker-end="url(#ar7)"/>
+<text class="s m" x="362" y="206" text-anchor="middle">報酬（方策勾配法で、一回の学習の中で育てる）</text>
+<text class="s m" x="365" y="40" text-anchor="middle">設計者が決めたもの：近くの目標・重みの段階・間隔（L3 の役）、部品と部品の目標（L4 の役）</text>
+</svg>
+<figcaption>図10　L2 の最初の部品。部品が何のためにあるか、いつ外すべきかは知らない。設計者の規則（いつ足場を外すか）を、伸びだけを手がかりに自分で見つけられるかを見る。</figcaption>
+</figure>
+<p>比べる相手は、設計者の規則（staged、scaffold）と E2E（one）。結果はここと docs/layers-lab.md に追記する。</p>
+
+<h3>寄り道の記録：身体の上の学習</h3>
+<p>L2 を「完成した L1 が身体に慣れる学習」の調整役として組み立てかけたが、L2 は L1 の学習の規則を作る層なので、方向を戻した。その途中で、L1（step7_practice）は機体のばらつきを入れて学んでいるため、ツインから ±40 % 外れた機体でも成績がほとんど落ちず（0.667 → 0.647）、身体の上で学ぶことが残っていないと分かった。範囲の外の身体（モーター 1.8 倍、摩擦 2.5 倍など）では大きく落ちる。実機の練習の +0.11 は、実機がこの外にあったからと考えられる。</p>
 
 <p class="foot">元の文書：<a href="https://github.com/airpocket-soundman/chikuwa-flute-robot/blob/main/docs/integrated-learning.md">docs/integrated-learning.md</a>。ほかのページ：<a href="yamabiko-plan.html">計画と結果</a>、<a href="step8-flow.html">step8 の流れと記憶</a>、<a href="history.html">これまでの記録</a>。</p>
 </main>

@@ -12,6 +12,8 @@ Modes (the same network and the same number of played episodes ``--play-steps``)
 * scaffold: one, with the parts' own targets added and taken away linearly over the first ``--fade`` of the run (M1)
 * joint:    one, with the parts' own targets kept at full weight all through
 * finetune: staged, then the whole loop on all parts for ``--finetune`` of the play steps (step8b's way)
+* l2:       one, with the part targets weighted by an L2 part (flute_rl/yamabiko/lab_l2.py) that picks the weights
+            every ``--interval`` steps and learns, during the run, from how much the whole-loop loss fell
 Writes ``<out>.json`` (learning curve on fixed held-out whistles and rigs) and ``<out>.pt``.
 """
 from __future__ import annotations
@@ -62,7 +64,7 @@ def local_losses(agent, batch, keys):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune"])
+    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--play-steps", type=int, default=1200)
@@ -72,6 +74,7 @@ def main():
     ap.add_argument("--finetune", type=float, default=.3)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--interval", type=int, default=25, help="l2: training steps between the regulator's decisions")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     device = "cuda"
@@ -122,6 +125,40 @@ def main():
                 played += 1
                 if played % args.eval_every == 0:
                     log("finetune", s + 1, played)
+    elif args.mode == "l2":
+        from flute_rl.yamabiko.lab_l2 import WeightRegulator
+        reg = WeightRegulator(seed=args.seed)
+        probe = synth_batch(task, 32, torch.Generator(device).manual_seed(4242), device)
+
+        def probe_loss():
+            agent.eval()
+            with torch.no_grad():
+                out = episode(agent, task, probe, torch.Generator(device).manual_seed(4243), keys=keys, device=device)
+            agent.train()
+            return float(out["loss"]), float(out["ear_loss"]), float(out["recall_loss"])
+
+        opt = torch.optim.Adam(agent.parameters(), args.lr)
+        whole, ear_l, rec_l = probe_loss()
+        progress, decisions = 0.0, []
+        w = reg.decide(reg.state(0.0, whole, progress, {"ear": ear_l, "memory": rec_l}))
+        for s in range(args.play_steps):
+            out = episode(agent, task, synth_batch(task, args.batch, g, device), g, keys=keys, device=device)
+            loss = out["loss"] + w["ear"] * out["ear_loss"] + w["memory"] * out["recall_loss"]
+            opt.zero_grad(); loss.backward()
+            torch.nn.utils.clip_grad_norm_(agent.parameters(), 1.0); opt.step()
+            played += 1
+            if played % args.interval == 0:
+                new_whole, ear_l, rec_l = probe_loss()
+                progress = (whole - new_whole) / max(whole, 1e-4)
+                reg.learn(progress)
+                decisions.append({"played": played, "ear": w["ear"], "memory": w["memory"], "progress": progress,
+                                  "whole": new_whole})
+                whole = new_whole
+                w = reg.decide(reg.state(played / args.play_steps, whole, progress, {"ear": ear_l, "memory": rec_l}))
+            if played % args.eval_every == 0:
+                log("l2", s + 1, played)
+                curve[-1]["weights"] = dict(w)
+        curve.append({"decisions": decisions})
     else:
         opt = torch.optim.Adam(agent.parameters(), args.lr)
         for s in range(args.play_steps):
