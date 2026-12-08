@@ -126,15 +126,17 @@ class AgentConfig:
     keys: int = 126
     hidden: int = 96
     look: tuple = (0, 3, 6, 10, 16)
+    ear_act: str = "relu"          # "leaky": LeakyReLU(.1) in the ear, whose units cannot die at large learning rates
 
 
 class Agent(nn.Module):
     def __init__(self, cfg: AgentConfig = AgentConfig()):
         super().__init__()
         self.cfg = cfg
-        self.ear = nn.Sequential(nn.Conv1d(1, 16, 32, stride=4), nn.ReLU(), nn.Conv1d(16, 32, 8, stride=2), nn.ReLU(),
-                                 nn.Conv1d(32, 32, 5, stride=2), nn.ReLU(), nn.Flatten(), nn.Linear(32 * 15 + 1, cfg.code),
-                                 nn.ReLU())
+        act = (lambda: nn.LeakyReLU(.1)) if cfg.ear_act == "leaky" else nn.ReLU
+        self.ear = nn.Sequential(nn.Conv1d(1, 16, 32, stride=4), act(), nn.Conv1d(16, 32, 8, stride=2), act(),
+                                 nn.Conv1d(32, 32, 5, stride=2), act(), nn.Flatten(), nn.Linear(32 * 15 + 1, cfg.code),
+                                 act())
         self.ear_head = nn.Linear(cfg.code, 2)                 # local: whistle pitch (normalised), voiced logit
         self.value = nn.Sequential(nn.Linear(cfg.code, cfg.value * 2), nn.Tanh(), nn.Linear(cfg.value * 2, cfg.value))
         reads = cfg.value * (len(cfg.look) + 1)

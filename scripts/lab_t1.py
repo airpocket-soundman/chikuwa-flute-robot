@@ -30,7 +30,7 @@ import time
 import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from flute_rl.yamabiko.lab import (Agent, DifferentiableMotorFlute, GraphedTrainer, LabTask, draw, episode,  # noqa: E402
+from flute_rl.yamabiko.lab import (Agent, AgentConfig, DifferentiableMotorFlute, GraphedTrainer, LabTask, draw, episode,  # noqa: E402
                                    plant_config, synth_batch, time_keys)
 
 
@@ -81,6 +81,7 @@ def main():
     ap.add_argument("--interval", type=int, default=25, help="l2: training steps between the regulator's decisions")
     ap.add_argument("--l2-init", default="", help="l2/l2p: start the L2 part from this network (grown across runs)")
     ap.add_argument("--l2-seed", type=int, default=-1, help="l2/l2p: seed of the L2 part's own choices (default --seed)")
+    ap.add_argument("--ear-act", default="relu", choices=("relu", "leaky"), help="the ear's activation")
     ap.add_argument("--l2-script", default="",
                     help="l2a: a schedule given by hand instead of the L2 part's choices, JSON "
                          "[[until_fraction, w_ear, w_memory, p_ear, p_memory, p_actuator], ...], or @file")
@@ -99,7 +100,7 @@ def main():
     device = "cuda"
     torch.manual_seed(args.seed)
     task = LabTask()
-    agent = Agent().to(device)
+    agent = Agent(AgentConfig(ear_act=args.ear_act)).to(device)
     keys = time_keys(task.steps, agent.cfg.keys, device)
     bank_g = torch.Generator(device).manual_seed(777)
     bank = [synth_batch(task, 64, bank_g, device) for _ in range(4)]
