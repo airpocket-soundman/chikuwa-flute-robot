@@ -68,7 +68,7 @@ def local_losses(agent, batch, keys):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p", "l2a", "l2f"])
+    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p", "l2a", "l2f", "l2r"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--play-steps", type=int, default=1200)
@@ -177,9 +177,13 @@ def main():
                 played += 1
                 if played % args.eval_every == 0:
                     log("finetune", s + 1, played)
-    elif args.mode in ("l2", "l2p", "l2a", "l2f"):
+    elif args.mode in ("l2", "l2p", "l2a", "l2f", "l2r"):
         from flute_rl.yamabiko.lab_l2 import WeightRegulator
-        if args.mode == "l2f":
+        if args.mode == "l2r":
+            # no part targets: the L2 part sets each part's learning rate (times 0, .3, 1 or 3)
+            reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, levels=(0.0,), plastic=True,
+                                  plastic_parts=("ear", "memory", "actuator"), plastic_levels=(0.0, .3, 1.0, 3.0))
+        elif args.mode == "l2f":
             # no part targets at all (plan ウ): the L2 part only freezes or opens each part, and does not see the
             # designer's part losses either
             reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, levels=(0.0,), plastic=True,
@@ -206,7 +210,7 @@ def main():
         whole, ear_l, rec_l = probe_loss()
 
         def parts_seen(e, r):   # l2f: no part targets, so it does not see the designer's part losses either
-            return {"ear": 1.0, "memory": 1.0} if args.mode == "l2f" else {"ear": e, "memory": r}
+            return {"ear": 1.0, "memory": 1.0} if args.mode in ("l2f", "l2r") else {"ear": e, "memory": r}
         progress, decisions = 0.0, []
         flip_g = torch.Generator().manual_seed(args.l2_flip_seed)
         n_dec = 0
@@ -225,8 +229,12 @@ def main():
                 w = {"ear": seg[1], "memory": seg[2]}
                 reg.plasticity = {"ear": seg[3], "memory": seg[4], "actuator": seg[5]}
             pe, pm = reg.plasticity.get("ear", 1.0), reg.plasticity.get("memory", 1.0)
-            step((w["ear"], w["memory"]), (pe, pm), reg.plasticity.get("actuator", 1.0),
-                 {"ear": float(w["ear"] > 0 or pe > 0), "memory": float(w["memory"] > 0 or pm > 0)})
+            if args.mode == "l2r":       # the choice is a learning-rate scale; the gradient reaches every open part
+                step((0.0, 0.0), (float(pe > 0), float(pm > 0)), reg.plasticity.get("actuator", 1.0),
+                     {"ear": pe, "memory": pm})
+            else:
+                step((w["ear"], w["memory"]), (pe, pm), reg.plasticity.get("actuator", 1.0),
+                     {"ear": float(w["ear"] > 0 or pe > 0), "memory": float(w["memory"] > 0 or pm > 0)})
             played += 1
             if played % args.interval == 0:
                 new_whole, ear_l, rec_l = probe_loss()

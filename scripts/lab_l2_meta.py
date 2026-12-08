@@ -40,9 +40,9 @@ def main():
                          "group's mean return (paired comparison) instead of a running mean")
     ap.add_argument("--lr", type=float, default=.02)
     ap.add_argument("--entropy", type=float, default=.01)
-    ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a", "l2f"],
+    ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a", "l2f", "l2r"],
                     help="l2a: L2 also sets the actuator's plasticity; l2f: no part targets, L2 only stops or opens "
-                         "each part")
+                         "each part; l2r: no part targets, L2 sets each part's learning rate (x0, .3, 1, 3)")
     ap.add_argument("--wall-gradient", action="store_true", help="lab_t1.py --wall-gradient (the twin's end stops "
                     "pass the gradient on)")
     ap.add_argument("--keep-adam", action="store_true", help="lab_t1.py --keep-adam")
@@ -55,7 +55,10 @@ def main():
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    if args.mode == "l2f":
+    if args.mode == "l2r":
+        reg = WeightRegulator(levels=(0.0,), plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
+                              plastic_parts=("ear", "memory", "actuator"), plastic_levels=(0.0, .3, 1.0, 3.0))
+    elif args.mode == "l2f":
         reg = WeightRegulator(levels=(0.0,), plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
                               plastic_parts=("ear", "memory", "actuator"), plastic_levels=(0.0, 1.0))
     else:
