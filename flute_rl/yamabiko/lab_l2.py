@@ -24,13 +24,17 @@ PLASTICITY = (0.0, .1, 1.0)     # how much of the whole-loop gradient reaches th
 
 
 class WeightRegulator(nn.Module):
-    def __init__(self, parts=("ear", "memory"), levels=LEVELS, hidden=16, lr=.05, entropy=.01, seed=0, plastic=False):
+    def __init__(self, parts=("ear", "memory"), levels=LEVELS, hidden=16, lr=.05, entropy=.01, seed=0, plastic=False,
+                 plastic_parts=None):
+        """``plastic_parts``: the parts whose plasticity it picks (default: the parts with targets); add
+        ``"actuator"`` to let it also slow or stop the actuator's learning."""
         super().__init__()
         self.parts, self.levels = tuple(parts), torch.tensor(levels)
         self.plastic_levels = torch.tensor(PLASTICITY) if plastic else None
-        n = len(self.parts)
-        self.features = 3 + 2 * n + (n if plastic else 0)
-        outs = n * len(levels) + (n * len(PLASTICITY) if plastic else 0)
+        self.plastic_parts = tuple(plastic_parts or parts) if plastic else ()
+        n, m = len(self.parts), len(self.plastic_parts)
+        self.features = 3 + 2 * n + m
+        outs = n * len(levels) + m * len(PLASTICITY)
         self.net = nn.Sequential(nn.Linear(self.features, hidden), nn.Tanh(), nn.Linear(hidden, outs))
         with torch.no_grad():
             self.net[-1].weight.mul_(.1); self.net[-1].bias.zero_()
@@ -39,14 +43,14 @@ class WeightRegulator(nn.Module):
         self.g = torch.Generator().manual_seed(seed)
         self.baseline, self.pending = None, None
         self.weights = {p: 1.0 for p in self.parts}
-        self.plasticity = {p: 1.0 for p in self.parts}
+        self.plasticity = {p: 1.0 for p in (self.plastic_parts or self.parts)}
 
     def state(self, frac, whole, progress, part_losses):
         x = [math.log(max(whole, 1e-4)), frac, progress * 10]
         x += [math.log(max(part_losses[p], 1e-4)) / 3 for p in self.parts]
         x += [self.weights[p] / 3 for p in self.parts]
         if self.plastic_levels is not None:
-            x += [self.plasticity[p] for p in self.parts]
+            x += [self.plasticity[p] for p in self.plastic_parts]
         return torch.tensor(x, dtype=torch.float32)
 
     def decide(self, x):
@@ -58,10 +62,10 @@ class WeightRegulator(nn.Module):
         self.weights = {p: float(self.levels[c]) for p, c in zip(self.parts, choice)}
         if self.plastic_levels is not None:
             m = len(self.plastic_levels)
-            pd = torch.distributions.Categorical(logits=out[n * k:].view(n, m))
+            pd = torch.distributions.Categorical(logits=out[n * k:].view(len(self.plastic_parts), m))
             pc = torch.multinomial(pd.probs, 1, generator=self.g)[:, 0]
             logp, ent = logp + pd.log_prob(pc).sum(), ent + pd.entropy().sum()
-            self.plasticity = {p: float(self.plastic_levels[c]) for p, c in zip(self.parts, pc)}
+            self.plasticity = {p: float(self.plastic_levels[c]) for p, c in zip(self.plastic_parts, pc)}
         self.pending = (logp, ent)
         self.last = {"x": [round(float(v), 5) for v in x], "choice": choice.tolist(),
                      "pchoice": pc.tolist() if self.plastic_levels is not None else []}
@@ -74,7 +78,8 @@ class WeightRegulator(nn.Module):
         dist = torch.distributions.Categorical(logits=out[:n * k].view(n, k))
         logp, ent = dist.log_prob(choice).sum(), dist.entropy().sum()
         if self.plastic_levels is not None:
-            pd = torch.distributions.Categorical(logits=out[n * k:].view(n, len(self.plastic_levels)))
+            pd = torch.distributions.Categorical(
+                logits=out[n * k:].view(len(self.plastic_parts), len(self.plastic_levels)))
             logp, ent = logp + pd.log_prob(pchoice).sum(), ent + pd.entropy().sum()
         return logp, ent
 

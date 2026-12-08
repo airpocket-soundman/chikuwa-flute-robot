@@ -39,13 +39,15 @@ def main():
                          "group's mean return (paired comparison) instead of a running mean")
     ap.add_argument("--lr", type=float, default=.02)
     ap.add_argument("--entropy", type=float, default=.01)
+    ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a"], help="l2a: L2 also sets the actuator's plasticity")
     ap.add_argument("--init", default="", help="continue from this L2 network (reg.pt of an earlier run)")
     ap.add_argument("--first-round", type=int, default=0, help="round number to start from (the L2 part's seeds)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0)
+    reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
+                          plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
     if args.init:
         reg.net.load_state_dict(torch.load(args.init))
     baseline, log, t0, seed = None, [], time.time(), args.first_seed
@@ -60,7 +62,7 @@ def main():
             name = out / f"run_s{seed}_{i % args.group}"
             names.append(name)
             procs.append(subprocess.Popen(
-                [sys.executable, "scripts/lab_t1.py", "--mode", "l2p", "--seed", str(seed), "--l2-init", str(net),
+                [sys.executable, "scripts/lab_t1.py", "--mode", args.mode, "--seed", str(seed), "--l2-init", str(net),
                  "--l2-fixed", "--l2-seed", str(1000 * r + i), "--interval", str(args.interval),
                  "--play-steps", str(args.play_steps), "--eval-every", str(args.play_steps),
                  "--out", str(name)], stdout=open(name.with_suffix(".log"), "w"), stderr=subprocess.STDOUT))
@@ -93,9 +95,10 @@ def main():
         def avg(key, part):
             vals = [(d[key] if key in ("ear", "memory") else d["plasticity"][key[2:]]) for run in runs for d in part(run)]
             return round(sum(vals) / len(vals), 2)
+        shown = ("ear", "memory", "p_ear", "p_memory") + (("p_actuator",) if args.mode == "l2a" else ())
         row = {"round": r, "scores": [round(s, 3) for s in scores], "return": round(mean[0], 3),
-               "first": {k: avg(k, lambda run: run[:half]) for k in ("ear", "memory", "p_ear", "p_memory")},
-               "second": {k: avg(k, lambda run: run[half:]) for k in ("ear", "memory", "p_ear", "p_memory")},
+               "first": {k: avg(k, lambda run: run[:half]) for k in shown},
+               "second": {k: avg(k, lambda run: run[half:]) for k in shown},
                "seconds": round(time.time() - t0)}
         log.append(row)
         print(json.dumps(row), flush=True)

@@ -15,6 +15,7 @@ Modes (the same network and the same number of played episodes ``--play-steps``)
 * l2:       one, with the part targets weighted by an L2 part (flute_rl/yamabiko/lab_l2.py) that picks the weights
             every ``--interval`` steps and learns, during the run, from how much the whole-loop loss fell
 * l2p:      l2, and the L2 part also opens and shuts the ear's and the memory's plasticity against the whole loop
+* l2a:      l2p, and the L2 part also sets the actuator's plasticity (its learning rate times 0, 0.1 or 1)
 Writes ``<out>.json`` (learning curve on fixed held-out whistles and rigs) and ``<out>.pt``.
 """
 from __future__ import annotations
@@ -67,7 +68,7 @@ def local_losses(agent, batch, keys):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p"])
+    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p", "l2a"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--play-steps", type=int, default=1200)
@@ -96,13 +97,20 @@ def main():
     groups = agent.groups()
     plant = DifferentiableMotorFlute(plant_config())
 
-    def trainer(parameters, lr, detach_parts=()):
+    def trainer(parameters, lr, detach_parts=(), actuator=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture
         runs 3 real steps (WARM), counted in the budget."""
         if args.eager:
-            opt = torch.optim.Adam(parameters, lr)
+            if actuator is not None:
+                ids = {id(q) for q in actuator}
+                opt = torch.optim.Adam([{"params": [q for q in parameters if id(q) not in ids], "lr": lr},
+                                        {"params": list(actuator), "lr": lr}])
+            else:
+                opt = torch.optim.Adam(parameters, lr)
 
-            def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0)):
+            def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0):
+                if actuator is not None:
+                    opt.param_groups[1]["lr"] = lr * act
                 plast = {"ear": plasticity[0], "memory": plasticity[1]}
                 out = episode(agent, task, synth_batch(task, args.batch, g, device), g, keys=keys, device=device,
                               detach_parts=detach_parts, plasticity=plast)
@@ -111,11 +119,12 @@ def main():
                 torch.nn.utils.clip_grad_norm_(parameters, 1.0); opt.step()
                 return out
             return step, 0
-        tr = GraphedTrainer(agent, task, keys, plant, parameters, lr, args.batch, g, detach_parts=detach_parts)
+        tr = GraphedTrainer(agent, task, keys, plant, parameters, lr, args.batch, g, detach_parts=detach_parts,
+                            actuator=actuator)
 
-        def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0)):
+        def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0):
             return tr.step(synth_batch(task, args.batch, g, device), draw(task, plant, args.batch, g, device),
-                           weights, plasticity)
+                           weights, plasticity, act)
         return step, 3
 
     def log(phase, step, played):
@@ -152,9 +161,10 @@ def main():
                 played += 1
                 if played % args.eval_every == 0:
                     log("finetune", s + 1, played)
-    elif args.mode in ("l2", "l2p"):
+    elif args.mode in ("l2", "l2p", "l2a"):
         from flute_rl.yamabiko.lab_l2 import WeightRegulator
-        reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, plastic=args.mode == "l2p")
+        reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, plastic=args.mode in ("l2p", "l2a"),
+                              plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
         if args.l2_init:
             reg.net.load_state_dict(torch.load(args.l2_init))
         probe = synth_batch(task, 32, torch.Generator(device).manual_seed(4242), device)
@@ -166,13 +176,15 @@ def main():
             agent.train()
             return float(out["loss"]), float(out["ear_loss"]), float(out["recall_loss"])
 
-        step, warm = trainer(list(agent.parameters()), args.lr)
+        step, warm = trainer(list(agent.parameters()), args.lr,
+                             actuator=groups["actuator"] if args.mode == "l2a" else None)
         played += warm
         whole, ear_l, rec_l = probe_loss()
         progress, decisions = 0.0, []
         w = reg.decide(reg.state(0.0, whole, progress, {"ear": ear_l, "memory": rec_l}))
         for s in range(args.play_steps - warm):
-            step((w["ear"], w["memory"]), (reg.plasticity["ear"], reg.plasticity["memory"]))
+            step((w["ear"], w["memory"]), (reg.plasticity.get("ear", 1.0), reg.plasticity.get("memory", 1.0)),
+                 reg.plasticity.get("actuator", 1.0))
             played += 1
             if played % args.interval == 0:
                 new_whole, ear_l, rec_l = probe_loss()

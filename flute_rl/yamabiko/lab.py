@@ -274,11 +274,21 @@ class GraphedTrainer:
     so the L2 part can change them between steps without capturing again."""
 
     def __init__(self, agent, task, keys, plant, parameters, lr, batch_size, generator, detach_parts=(),
-                 plastic=("ear", "memory"), warmup=3, device="cuda"):
+                 plastic=("ear", "memory"), warmup=3, device="cuda", actuator=None):
+        """``actuator``: the actuator's parameters (among ``parameters``), put in their own group whose learning
+        rate is ``lr`` times the actuator's plasticity given to ``step`` (it has no downstream part to gate)."""
         self.agent, self.task, self.keys, self.plant = agent, task, keys, plant
         self.parameters = list(parameters)
         self.detach_parts = detach_parts
-        self.opt = torch.optim.Adam(self.parameters, lr, capturable=True)
+        self.lr = lr
+        self.act_lr = torch.tensor(float(lr), device=device)
+        if actuator is not None:
+            ids = {id(q) for q in actuator}
+            rest = [q for q in self.parameters if id(q) not in ids]
+            self.opt = torch.optim.Adam([{"params": rest, "lr": lr}, {"params": list(actuator), "lr": self.act_lr}],
+                                        capturable=True)
+        else:
+            self.opt = torch.optim.Adam(self.parameters, lr, capturable=True)
         g = generator
         self.batch = [x.clone() for x in synth_batch(task, batch_size, g, device)]
         params, noise, keep = draw(task, plant, batch_size, g, device)
@@ -309,7 +319,7 @@ class GraphedTrainer:
         self.opt.step()
         return out
 
-    def step(self, batch, rand, weights=(0.0, 0.0), plasticity=(1.0, 1.0)):
+    def step(self, batch, rand, weights=(0.0, 0.0), plasticity=(1.0, 1.0), actuator=1.0):
         for dst, src in zip(self.batch, batch):
             dst.copy_(src)
         params, noise, keep = rand
@@ -319,5 +329,6 @@ class GraphedTrainer:
         self.noise.copy_(noise); self.keep.copy_(keep)
         self.weights.copy_(torch.as_tensor(weights, dtype=torch.float32))
         self.plasticity.copy_(torch.as_tensor(plasticity, dtype=torch.float32))
+        self.act_lr.fill_(self.lr * float(actuator))
         self.graph.replay()
         return self.out
