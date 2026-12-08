@@ -25,16 +25,16 @@ PLASTICITY = (0.0, .1, 1.0)     # how much of the whole-loop gradient reaches th
 
 class WeightRegulator(nn.Module):
     def __init__(self, parts=("ear", "memory"), levels=LEVELS, hidden=16, lr=.05, entropy=.01, seed=0, plastic=False,
-                 plastic_parts=None):
+                 plastic_parts=None, plastic_levels=PLASTICITY):
         """``plastic_parts``: the parts whose plasticity it picks (default: the parts with targets); add
         ``"actuator"`` to let it also slow or stop the actuator's learning."""
         super().__init__()
         self.parts, self.levels = tuple(parts), torch.tensor(levels)
-        self.plastic_levels = torch.tensor(PLASTICITY) if plastic else None
+        self.plastic_levels = torch.tensor(plastic_levels) if plastic else None
         self.plastic_parts = tuple(plastic_parts or parts) if plastic else ()
         n, m = len(self.parts), len(self.plastic_parts)
         self.features = 3 + 2 * n + m
-        outs = n * len(levels) + m * len(PLASTICITY)
+        outs = n * len(levels) + m * len(plastic_levels)
         self.net = nn.Sequential(nn.Linear(self.features, hidden), nn.Tanh(), nn.Linear(hidden, outs))
         with torch.no_grad():
             self.net[-1].weight.mul_(.1); self.net[-1].bias.zero_()

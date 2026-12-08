@@ -68,7 +68,7 @@ def local_losses(agent, batch, keys):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p", "l2a"])
+    ap.add_argument("--mode", required=True, choices=["staged", "one", "scaffold", "joint", "finetune", "l2", "l2p", "l2a", "l2f"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--play-steps", type=int, default=1200)
@@ -83,12 +83,16 @@ def main():
     ap.add_argument("--l2-seed", type=int, default=-1, help="l2/l2p: seed of the L2 part's own choices (default --seed)")
     ap.add_argument("--l2-script", default="",
                     help="l2a: a schedule given by hand instead of the L2 part's choices, JSON "
-                         "[[until_fraction, w_ear, w_memory, p_ear, p_memory, p_actuator], ...]")
+                         "[[until_fraction, w_ear, w_memory, p_ear, p_memory, p_actuator], ...], or @file")
     ap.add_argument("--l2-flip", type=int, default=-1,
                     help="l2/l2p/l2a: draw this decision (0-based) from --l2-flip-seed instead of the L2 part's own "
                          "random stream (two runs that differ in one decision only)")
     ap.add_argument("--l2-flip-seed", type=int, default=0)
     ap.add_argument("--l2-fixed", action="store_true", help="l2/l2p: the L2 part does not learn within the run")
+    ap.add_argument("--wall-gradient", action="store_true",
+                    help="the twin's end stops pass the gradient on (straight-through); the motion is unchanged")
+    ap.add_argument("--keep-adam", action="store_true",
+                    help="a part keeps its Adam state across stops (for parts taking turns every few steps)")
     ap.add_argument("--eager", action="store_true", help="no CUDA graph (slow; for checking)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -102,7 +106,7 @@ def main():
     g = torch.Generator(device).manual_seed(args.seed)
     curve, t0 = [], time.time()
     groups = agent.groups()
-    plant = DifferentiableMotorFlute(plant_config())
+    plant = DifferentiableMotorFlute(plant_config(), wall_gradient=args.wall_gradient)
 
     def trainer(parameters, lr, detach_parts=(), actuator=None, parts=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture
@@ -124,7 +128,7 @@ def main():
                     if "name" in grp:
                         grp["lr"] = lr * sc.get(grp["name"], 1.0)
                 plast = {"ear": plasticity[0], "memory": plasticity[1]}
-                out = episode(agent, task, synth_batch(task, args.batch, g, device), g, keys=keys, device=device,
+                out = episode(agent, task, synth_batch(task, args.batch, g, device), g, plant=plant, keys=keys, device=device,
                               detach_parts=detach_parts, plasticity=plast)
                 loss = out["loss"] + weights[0] * out["ear_loss"] + weights[1] * out["recall_loss"]
                 opt.zero_grad(); loss.backward()
@@ -132,7 +136,7 @@ def main():
                 return out
             return step, 0
         tr = GraphedTrainer(agent, task, keys, plant, parameters, lr, args.batch, g, detach_parts=detach_parts,
-                            actuator=actuator, parts=parts)
+                            actuator=actuator, parts=parts, fresh_open=not args.keep_adam)
 
         def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0, scales=None):
             return tr.step(synth_batch(task, args.batch, g, device), draw(task, plant, args.batch, g, device),
@@ -173,10 +177,17 @@ def main():
                 played += 1
                 if played % args.eval_every == 0:
                     log("finetune", s + 1, played)
-    elif args.mode in ("l2", "l2p", "l2a"):
+    elif args.mode in ("l2", "l2p", "l2a", "l2f"):
         from flute_rl.yamabiko.lab_l2 import WeightRegulator
-        reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, plastic=args.mode in ("l2p", "l2a"),
-                              plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
+        if args.mode == "l2f":
+            # no part targets at all (plan ウ): the L2 part only freezes or opens each part, and does not see the
+            # designer's part losses either
+            reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed, levels=(0.0,), plastic=True,
+                                  plastic_parts=("ear", "memory", "actuator"), plastic_levels=(0.0, 1.0))
+        else:
+            reg = WeightRegulator(seed=args.l2_seed if args.l2_seed >= 0 else args.seed,
+                                  plastic=args.mode in ("l2p", "l2a"),
+                                  plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
         if args.l2_init:
             reg.net.load_state_dict(torch.load(args.l2_init))
         probe = synth_batch(task, 32, torch.Generator(device).manual_seed(4242), device)
@@ -193,6 +204,9 @@ def main():
         step, warm = trainer(list(agent.parameters()), args.lr, parts=groups)
         played += warm
         whole, ear_l, rec_l = probe_loss()
+
+        def parts_seen(e, r):   # l2f: no part targets, so it does not see the designer's part losses either
+            return {"ear": 1.0, "memory": 1.0} if args.mode == "l2f" else {"ear": e, "memory": r}
         progress, decisions = 0.0, []
         flip_g = torch.Generator().manual_seed(args.l2_flip_seed)
         n_dec = 0
@@ -202,8 +216,9 @@ def main():
             out = reg.decide(x, flip_g if n_dec == args.l2_flip else None)
             n_dec += 1
             return out
-        w = decide(reg.state(0.0, whole, progress, {"ear": ear_l, "memory": rec_l}))
-        script = json.loads(args.l2_script) if args.l2_script else None
+        w = decide(reg.state(0.0, whole, progress, parts_seen(ear_l, rec_l)))
+        text = pathlib.Path(args.l2_script[1:]).read_text() if args.l2_script.startswith("@") else args.l2_script
+        script = json.loads(text) if text else None
         for s in range(args.play_steps - warm):
             if script:
                 seg = next(x for x in script if played / args.play_steps < x[0] or x is script[-1])
@@ -222,7 +237,7 @@ def main():
                                   "whole": new_whole, "plasticity": dict(reg.plasticity), **reg.last,
                                   "logdrop": math.log(max(whole, 1e-4)) - math.log(max(new_whole, 1e-4))})
                 whole = new_whole
-                w = decide(reg.state(played / args.play_steps, whole, progress, {"ear": ear_l, "memory": rec_l}))
+                w = decide(reg.state(played / args.play_steps, whole, progress, parts_seen(ear_l, rec_l)))
             if played % args.eval_every == 0:
                 log(args.mode, s + 1, played)
                 curve[-1]["weights"] = dict(w)

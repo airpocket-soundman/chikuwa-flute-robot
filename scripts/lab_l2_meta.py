@@ -40,7 +40,12 @@ def main():
                          "group's mean return (paired comparison) instead of a running mean")
     ap.add_argument("--lr", type=float, default=.02)
     ap.add_argument("--entropy", type=float, default=.01)
-    ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a"], help="l2a: L2 also sets the actuator's plasticity")
+    ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a", "l2f"],
+                    help="l2a: L2 also sets the actuator's plasticity; l2f: no part targets, L2 only stops or opens "
+                         "each part")
+    ap.add_argument("--wall-gradient", action="store_true", help="lab_t1.py --wall-gradient (the twin's end stops "
+                    "pass the gradient on)")
+    ap.add_argument("--keep-adam", action="store_true", help="lab_t1.py --keep-adam")
     ap.add_argument("--flip", action="store_true",
                     help="with --group 2: the two runs of a pair share the L2 part's random stream and differ in one "
                          "decision only (drawn at random); only that decision is learnt from")
@@ -50,8 +55,12 @@ def main():
     args = ap.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
-                          plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
+    if args.mode == "l2f":
+        reg = WeightRegulator(levels=(0.0,), plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
+                              plastic_parts=("ear", "memory", "actuator"), plastic_levels=(0.0, 1.0))
+    else:
+        reg = WeightRegulator(plastic=True, lr=args.lr, entropy=args.entropy, seed=0,
+                              plastic_parts=("ear", "memory", "actuator") if args.mode == "l2a" else None)
     if args.init:
         reg.net.load_state_dict(torch.load(args.init))
     baseline, log, t0, seed = None, [], time.time(), args.first_seed
@@ -74,6 +83,7 @@ def main():
                 [sys.executable, "scripts/lab_t1.py", "--mode", args.mode, "--seed", str(seed), "--l2-init", str(net),
                  "--l2-fixed", *extra, "--interval", str(args.interval),
                  "--play-steps", str(args.play_steps), "--eval-every", str(args.play_steps),
+                 *(["--wall-gradient"] if args.wall_gradient else []), *(["--keep-adam"] if args.keep_adam else []),
                  "--out", str(name)], stdout=open(name.with_suffix(".log"), "w"), stderr=subprocess.STDOUT))
         seed += 1
         for p in procs:

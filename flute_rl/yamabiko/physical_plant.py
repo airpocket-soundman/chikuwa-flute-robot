@@ -196,8 +196,12 @@ class DifferentiableMotorFlute:
     rollout; it does not make the motor dynamics stochastic within a rollout.
     """
 
-    def __init__(self, config: PhysicalPlantConfig = PhysicalPlantConfig()):
+    def __init__(self, config: PhysicalPlantConfig = PhysicalPlantConfig(), wall_gradient: bool = False):
+        """``wall_gradient``: the end stops pass the gradient on as if they were not there (straight-through);
+        the motion is unchanged.  Without it a plunger pressed against a stop gets no gradient at all, and a
+        learner that once pushes into the home stop never comes off it."""
         self.config = config
+        self.wall_gradient = wall_gradient
 
     def initial_state(self, batch: int, device, dtype=torch.float32) -> PhysicalPlantState:
         z = torch.zeros(batch, device=device, dtype=dtype)
@@ -312,7 +316,11 @@ class DifferentiableMotorFlute:
         position = raw_position.clamp(0.0, 1.0)
         hit_low = (raw_position <= 0.0) & (velocity < 0.0)
         hit_high = (raw_position >= 1.0) & (velocity > 0.0)
-        velocity = torch.where(hit_low | hit_high, torch.zeros_like(velocity), velocity)
+        if self.wall_gradient:
+            position = raw_position + (position - raw_position).detach()
+            velocity = velocity - torch.where(hit_low | hit_high, velocity, torch.zeros_like(velocity)).detach()
+        else:
+            velocity = torch.where(hit_low | hit_high, torch.zeros_like(velocity), velocity)
         return PhysicalPlantState(position, velocity, torque)
 
     def flute(self, state: PhysicalPlantState, valve: torch.Tensor,

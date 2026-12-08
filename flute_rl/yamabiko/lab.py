@@ -12,7 +12,8 @@ but are small enough that a whole training run takes minutes on one GPU, so that
   and gives PWM and a valve probability.  Local heads (ear pitch, memory recall) give the parts' own targets
   for staged training and scaffolding; the whole-loop loss uses none of them.
 * ``episode``: listen and play; returns the whole-loop loss ("did it match the model whistle"), the local losses
-  and the score (share of voiced target frames played within 25 cent).
+  and the score (share of voiced target frames played within 25 cent; ``score50`` / ``score100`` with wider bands,
+  ``cents`` / ``rms_cents`` the mean and root-mean-square error over them).
 """
 from __future__ import annotations
 
@@ -258,13 +259,18 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     loss = (vf * (pitch_cost + (1 - probs)) + (1 - vf) * probs).mean()
     loss = loss + .02 * (pwms[:, 1:] - pwms[:, :-1]).abs().mean()
     with torch.no_grad():
-        good = voiced & (probs >= .5) & (err <= 25) & (played <= cfg.overblow_cents)
-        score = good.float().sum() / vf.sum().clamp_min(1)
+        sounding_ok = voiced & (probs >= .5) & (played <= cfg.overblow_cents)
+        score = (sounding_ok & (err <= 25)).float().sum() / vf.sum().clamp_min(1)
+        # the same share with wider bands, and the root-mean-square error (fixed shapes: no host sync in a graph)
+        score50 = (sounding_ok & (err <= 50)).float().sum() / vf.sum().clamp_min(1)
+        score100 = (sounding_ok & (err <= 100)).float().sum() / vf.sum().clamp_min(1)
         cents_err = (err * vf).sum() / vf.sum().clamp_min(1)
+        rms_err = ((err ** 2 * vf).sum() / vf.sum().clamp_min(1)).sqrt()
         ear_err = ((ear_out[..., 0] - wn).abs() * WHISTLE_SCALE * vf).sum() / vf.sum().clamp_min(1)
         recall_err = ((recall[..., 0] - tn).abs() * FLUTE_SCALE * vf).sum() / vf.sum().clamp_min(1)
-    return {"loss": loss, "ear_loss": ear_loss, "recall_loss": recall_loss, "score": score, "cents": cents_err,
-            "ear_cents": ear_err, "recall_cents": recall_err}
+    return {"loss": loss, "ear_loss": ear_loss, "recall_loss": recall_loss, "score": score, "score50": score50,
+            "score100": score100, "cents": cents_err, "rms_cents": rms_err, "ear_cents": ear_err,
+            "recall_cents": recall_err}
 
 
 class GraphedTrainer:
@@ -274,7 +280,7 @@ class GraphedTrainer:
     so the L2 part can change them between steps without capturing again."""
 
     def __init__(self, agent, task, keys, plant, parameters, lr, batch_size, generator, detach_parts=(),
-                 plastic=("ear", "memory"), warmup=3, device="cuda", actuator=None, parts=None):
+                 plastic=("ear", "memory"), warmup=3, device="cuda", actuator=None, parts=None, fresh_open=True):
         """``parts``: {name: parameters} (among ``parameters``), each put in its own group whose learning rate is
         ``lr`` times the scale given to ``step`` for it.  A part with nothing to learn from must get scale 0:
         with a zero gradient Adam still moves the weights on its momentum for ~10 steps, enough to wreck a part
@@ -290,6 +296,7 @@ class GraphedTrainer:
         if actuator is not None:
             parts["actuator"] = actuator
         self.parts = {name: list(qs) for name, qs in parts.items()}
+        self.fresh_open = fresh_open   # False: keep a part's Adam across stops (parts taking turns every few steps)
         self.part_lr = {name: torch.tensor(float(lr), device=device) for name in parts}
         self.part_open = {name: torch.tensor(1.0, device=device) for name in parts}
         self.part_was = {name: torch.tensor(1.0, device=device) for name in parts}
@@ -333,7 +340,7 @@ class GraphedTrainer:
                 if q.grad is not None:
                     q.grad.mul_(self.part_open[name])
         torch.nn.utils.clip_grad_norm_(self.parameters, 1.0)
-        for name, qs in self.parts.items():           # a part that has just opened starts with a fresh Adam
+        for name, qs in (self.parts.items() if self.fresh_open else ()):   # a part just opened: a fresh Adam
             keep = 1.0 - self.part_open[name] * (1.0 - self.part_was[name])
             for q in qs:
                 st = self.opt.state.get(q)
