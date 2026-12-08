@@ -43,6 +43,8 @@ class LabTask:
     rest: float = .25             # chance of a rest after a note
     lead: int = 30                # silent frames at the start (the plunger starts at home)
     spread: float = .12           # rig spread around the twin
+    notes: tuple = (8, 45)        # frames per note (low inclusive, high exclusive)
+    free_pitch: bool = False      # notes anywhere in the span instead of on a major scale (tests of other phrases)
 
 
 def synth_batch(task: LabTask, batch: int, generator: torch.Generator, device="cuda"):
@@ -58,8 +60,10 @@ def synth_batch(task: LabTask, batch: int, generator: torch.Generator, device="c
         lo = centre - task.span / 2
         t = task.lead + int(torch.randint(0, 10, (1,), generator=cpu))
         while t < T:
-            length = int(torch.randint(8, 45, (1,), generator=cpu))
+            length = int(torch.randint(task.notes[0], task.notes[1], (1,), generator=cpu))
             step = scale[torch.randint(0, len(scale), (1,), generator=cpu)].item()
+            if task.free_pitch:
+                step = task.span * torch.rand(1, generator=cpu).item()
             pitch = lo + (step % (task.span + 1)) if step <= task.span else lo + task.span * torch.rand(1, generator=cpu).item()
             cents[b, t:t + length] = pitch
             t += length
