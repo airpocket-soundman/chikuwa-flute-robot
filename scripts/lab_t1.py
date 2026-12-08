@@ -81,6 +81,13 @@ def main():
     ap.add_argument("--interval", type=int, default=25, help="l2: training steps between the regulator's decisions")
     ap.add_argument("--l2-init", default="", help="l2/l2p: start the L2 part from this network (grown across runs)")
     ap.add_argument("--l2-seed", type=int, default=-1, help="l2/l2p: seed of the L2 part's own choices (default --seed)")
+    ap.add_argument("--l2-script", default="",
+                    help="l2a: a schedule given by hand instead of the L2 part's choices, JSON "
+                         "[[until_fraction, w_ear, w_memory, p_ear, p_memory, p_actuator], ...]")
+    ap.add_argument("--l2-flip", type=int, default=-1,
+                    help="l2/l2p/l2a: draw this decision (0-based) from --l2-flip-seed instead of the L2 part's own "
+                         "random stream (two runs that differ in one decision only)")
+    ap.add_argument("--l2-flip-seed", type=int, default=0)
     ap.add_argument("--l2-fixed", action="store_true", help="l2/l2p: the L2 part does not learn within the run")
     ap.add_argument("--eager", action="store_true", help="no CUDA graph (slow; for checking)")
     ap.add_argument("--out", required=True)
@@ -97,20 +104,25 @@ def main():
     groups = agent.groups()
     plant = DifferentiableMotorFlute(plant_config())
 
-    def trainer(parameters, lr, detach_parts=(), actuator=None):
+    def trainer(parameters, lr, detach_parts=(), actuator=None, parts=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture
         runs 3 real steps (WARM), counted in the budget."""
         if args.eager:
+            named = dict(parts or {})
             if actuator is not None:
-                ids = {id(q) for q in actuator}
-                opt = torch.optim.Adam([{"params": [q for q in parameters if id(q) not in ids], "lr": lr},
-                                        {"params": list(actuator), "lr": lr}])
+                named["actuator"] = actuator
+            if named:
+                ids = {id(q) for qs in named.values() for q in qs}
+                opt = torch.optim.Adam([{"params": list(qs), "lr": lr, "name": n} for n, qs in named.items()] +
+                                       [{"params": [q for q in parameters if id(q) not in ids], "lr": lr}])
             else:
                 opt = torch.optim.Adam(parameters, lr)
 
-            def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0):
-                if actuator is not None:
-                    opt.param_groups[1]["lr"] = lr * act
+            def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0, scales=None):
+                sc = dict(scales or {}); sc.setdefault("actuator", act)
+                for grp in opt.param_groups:
+                    if "name" in grp:
+                        grp["lr"] = lr * sc.get(grp["name"], 1.0)
                 plast = {"ear": plasticity[0], "memory": plasticity[1]}
                 out = episode(agent, task, synth_batch(task, args.batch, g, device), g, keys=keys, device=device,
                               detach_parts=detach_parts, plasticity=plast)
@@ -120,11 +132,11 @@ def main():
                 return out
             return step, 0
         tr = GraphedTrainer(agent, task, keys, plant, parameters, lr, args.batch, g, detach_parts=detach_parts,
-                            actuator=actuator)
+                            actuator=actuator, parts=parts)
 
-        def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0):
+        def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0, scales=None):
             return tr.step(synth_batch(task, args.batch, g, device), draw(task, plant, args.batch, g, device),
-                           weights, plasticity, act)
+                           weights, plasticity, act, scales)
         return step, 3
 
     def log(phase, step, played):
@@ -176,15 +188,30 @@ def main():
             agent.train()
             return float(out["loss"]), float(out["ear_loss"]), float(out["recall_loss"])
 
-        step, warm = trainer(list(agent.parameters()), args.lr,
-                             actuator=groups["actuator"] if args.mode == "l2a" else None)
+        # every part in its own group: a part with nothing to learn from (target weight 0, plasticity 0) is
+        # stopped instead of drifting on Adam's momentum
+        step, warm = trainer(list(agent.parameters()), args.lr, parts=groups)
         played += warm
         whole, ear_l, rec_l = probe_loss()
         progress, decisions = 0.0, []
-        w = reg.decide(reg.state(0.0, whole, progress, {"ear": ear_l, "memory": rec_l}))
+        flip_g = torch.Generator().manual_seed(args.l2_flip_seed)
+        n_dec = 0
+
+        def decide(x):
+            nonlocal n_dec
+            out = reg.decide(x, flip_g if n_dec == args.l2_flip else None)
+            n_dec += 1
+            return out
+        w = decide(reg.state(0.0, whole, progress, {"ear": ear_l, "memory": rec_l}))
+        script = json.loads(args.l2_script) if args.l2_script else None
         for s in range(args.play_steps - warm):
-            step((w["ear"], w["memory"]), (reg.plasticity.get("ear", 1.0), reg.plasticity.get("memory", 1.0)),
-                 reg.plasticity.get("actuator", 1.0))
+            if script:
+                seg = next(x for x in script if played / args.play_steps < x[0] or x is script[-1])
+                w = {"ear": seg[1], "memory": seg[2]}
+                reg.plasticity = {"ear": seg[3], "memory": seg[4], "actuator": seg[5]}
+            pe, pm = reg.plasticity.get("ear", 1.0), reg.plasticity.get("memory", 1.0)
+            step((w["ear"], w["memory"]), (pe, pm), reg.plasticity.get("actuator", 1.0),
+                 {"ear": float(w["ear"] > 0 or pe > 0), "memory": float(w["memory"] > 0 or pm > 0)})
             played += 1
             if played % args.interval == 0:
                 new_whole, ear_l, rec_l = probe_loss()
@@ -195,7 +222,7 @@ def main():
                                   "whole": new_whole, "plasticity": dict(reg.plasticity), **reg.last,
                                   "logdrop": math.log(max(whole, 1e-4)) - math.log(max(new_whole, 1e-4))})
                 whole = new_whole
-                w = reg.decide(reg.state(played / args.play_steps, whole, progress, {"ear": ear_l, "memory": rec_l}))
+                w = decide(reg.state(played / args.play_steps, whole, progress, {"ear": ear_l, "memory": rec_l}))
             if played % args.eval_every == 0:
                 log(args.mode, s + 1, played)
                 curve[-1]["weights"] = dict(w)

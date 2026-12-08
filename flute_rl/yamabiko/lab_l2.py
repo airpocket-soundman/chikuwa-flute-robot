@@ -53,17 +53,18 @@ class WeightRegulator(nn.Module):
             x += [self.plasticity[p] for p in self.plastic_parts]
         return torch.tensor(x, dtype=torch.float32)
 
-    def decide(self, x):
+    def decide(self, x, generator=None):
+        g = generator if generator is not None else self.g
         n, k = len(self.parts), len(self.levels)
         out = self.net(x)
         dist = torch.distributions.Categorical(logits=out[:n * k].view(n, k))
-        choice = torch.multinomial(dist.probs, 1, generator=self.g)[:, 0]
+        choice = torch.multinomial(dist.probs, 1, generator=g)[:, 0]
         logp, ent = dist.log_prob(choice).sum(), dist.entropy().sum()
         self.weights = {p: float(self.levels[c]) for p, c in zip(self.parts, choice)}
         if self.plastic_levels is not None:
             m = len(self.plastic_levels)
             pd = torch.distributions.Categorical(logits=out[n * k:].view(len(self.plastic_parts), m))
-            pc = torch.multinomial(pd.probs, 1, generator=self.g)[:, 0]
+            pc = torch.multinomial(pd.probs, 1, generator=g)[:, 0]
             logp, ent = logp + pd.log_prob(pc).sum(), ent + pd.entropy().sum()
             self.plasticity = {p: float(self.plastic_levels[c]) for p, c in zip(self.plastic_parts, pc)}
         self.pending = (logp, ent)

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import pathlib
 import subprocess
 import sys
@@ -40,6 +41,9 @@ def main():
     ap.add_argument("--lr", type=float, default=.02)
     ap.add_argument("--entropy", type=float, default=.01)
     ap.add_argument("--mode", default="l2p", choices=["l2p", "l2a"], help="l2a: L2 also sets the actuator's plasticity")
+    ap.add_argument("--flip", action="store_true",
+                    help="with --group 2: the two runs of a pair share the L2 part's random stream and differ in one "
+                         "decision only (drawn at random); only that decision is learnt from")
     ap.add_argument("--init", default="", help="continue from this L2 network (reg.pt of an earlier run)")
     ap.add_argument("--first-round", type=int, default=0, help="round number to start from (the L2 part's seeds)")
     ap.add_argument("--out", required=True)
@@ -55,15 +59,20 @@ def main():
         net = out / "reg.pt"
         torch.save(reg.net.state_dict(), net)
         torch.save(reg.net.state_dict(), out / f"reg_r{r:02d}.pt")
-        procs, names = [], []
+        procs, names, flips = [], [], []
+        rng = random.Random(1000 + r)
         for i in range(args.parallel):
             if i and i % args.group == 0:
                 seed += 1
             name = out / f"run_s{seed}_{i % args.group}"
+            if args.flip and i % args.group == 0:
+                flips.append(rng.randrange(args.play_steps // args.interval))
+            extra = (["--l2-seed", str(1000 * r + i // args.group), "--l2-flip", str(flips[-1]),
+                      "--l2-flip-seed", str(77 * r + i)] if args.flip else ["--l2-seed", str(1000 * r + i)])
             names.append(name)
             procs.append(subprocess.Popen(
                 [sys.executable, "scripts/lab_t1.py", "--mode", args.mode, "--seed", str(seed), "--l2-init", str(net),
-                 "--l2-fixed", "--l2-seed", str(1000 * r + i), "--interval", str(args.interval),
+                 "--l2-fixed", *extra, "--interval", str(args.interval),
                  "--play-steps", str(args.play_steps), "--eval-every", str(args.play_steps),
                  "--out", str(name)], stdout=open(name.with_suffix(".log"), "w"), stderr=subprocess.STDOUT))
         seed += 1
@@ -82,7 +91,12 @@ def main():
         T = min(len(d) for d in runs)
         runs = [d[:T] for d in runs]
         mean = [sum(run[t]["ret"] for run in runs) / len(runs) for t in range(T)]
-        if args.group > 1:
+        if args.flip:
+            for k in range(0, len(runs), args.group):
+                t = flips[k // args.group]
+                grp = [[run[t]] for run in runs[k:k + args.group]]
+                reg.learn_runs(grp, [sum(g[0]["ret"] for g in grp) / len(grp)])
+        elif args.group > 1:
             for k in range(0, len(runs), args.group):
                 grp = runs[k:k + args.group]
                 base = [sum(run[t]["ret"] for run in grp) / len(grp) for t in range(T)]

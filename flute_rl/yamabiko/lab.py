@@ -274,19 +274,32 @@ class GraphedTrainer:
     so the L2 part can change them between steps without capturing again."""
 
     def __init__(self, agent, task, keys, plant, parameters, lr, batch_size, generator, detach_parts=(),
-                 plastic=("ear", "memory"), warmup=3, device="cuda", actuator=None):
-        """``actuator``: the actuator's parameters (among ``parameters``), put in their own group whose learning
-        rate is ``lr`` times the actuator's plasticity given to ``step`` (it has no downstream part to gate)."""
+                 plastic=("ear", "memory"), warmup=3, device="cuda", actuator=None, parts=None):
+        """``parts``: {name: parameters} (among ``parameters``), each put in its own group whose learning rate is
+        ``lr`` times the scale given to ``step`` for it.  A part with nothing to learn from must get scale 0:
+        with a zero gradient Adam still moves the weights on its momentum for ~10 steps, enough to wreck a part
+        just trained (the ear 111 -> 1000 cent).  A stopped part (scale 0) gets no gradient, and its Adam state
+        is cleared when it opens again, as staged training starts each stage with a new Adam: otherwise the
+        gradients seen while it was stopped stay in Adam's second moment (~1000 steps) and hold its steps down.
+        ``actuator``: shorthand for parts={"actuator": actuator}."""
         self.agent, self.task, self.keys, self.plant = agent, task, keys, plant
         self.parameters = list(parameters)
         self.detach_parts = detach_parts
         self.lr = lr
-        self.act_lr = torch.tensor(float(lr), device=device)
+        parts = dict(parts or {})
         if actuator is not None:
-            ids = {id(q) for q in actuator}
+            parts["actuator"] = actuator
+        self.parts = {name: list(qs) for name, qs in parts.items()}
+        self.part_lr = {name: torch.tensor(float(lr), device=device) for name in parts}
+        self.part_open = {name: torch.tensor(1.0, device=device) for name in parts}
+        self.part_was = {name: torch.tensor(1.0, device=device) for name in parts}
+        if parts:
+            ids = {id(q) for qs in parts.values() for q in qs}
+            groups = [{"params": list(qs), "lr": self.part_lr[name]} for name, qs in parts.items()]
             rest = [q for q in self.parameters if id(q) not in ids]
-            self.opt = torch.optim.Adam([{"params": rest, "lr": lr}, {"params": list(actuator), "lr": self.act_lr}],
-                                        capturable=True)
+            if rest:
+                groups.append({"params": rest, "lr": lr})
+            self.opt = torch.optim.Adam(groups, capturable=True)
         else:
             self.opt = torch.optim.Adam(self.parameters, lr, capturable=True)
         g = generator
@@ -315,11 +328,25 @@ class GraphedTrainer:
                       self.detach_parts, plast)
         loss = out["loss"] + self.weights[0] * out["ear_loss"] + self.weights[1] * out["recall_loss"]
         loss.backward(inputs=self.parameters)          # only into what this trainer trains
+        for name, qs in self.parts.items():
+            for q in qs:
+                if q.grad is not None:
+                    q.grad.mul_(self.part_open[name])
         torch.nn.utils.clip_grad_norm_(self.parameters, 1.0)
+        for name, qs in self.parts.items():           # a part that has just opened starts with a fresh Adam
+            keep = 1.0 - self.part_open[name] * (1.0 - self.part_was[name])
+            for q in qs:
+                st = self.opt.state.get(q)
+                if st:
+                    st["exp_avg"].mul_(keep); st["exp_avg_sq"].mul_(keep); st["step"].mul_(keep)
         self.opt.step()
+        for name in self.parts:
+            self.part_was[name].copy_(self.part_open[name])
         return out
 
-    def step(self, batch, rand, weights=(0.0, 0.0), plasticity=(1.0, 1.0), actuator=1.0):
+    def step(self, batch, rand, weights=(0.0, 0.0), plasticity=(1.0, 1.0), actuator=1.0, scales=None):
+        """``scales``: {part: learning-rate scale} for the parts given at construction (``actuator`` is the
+        actuator's scale when ``scales`` leaves it out)."""
         for dst, src in zip(self.batch, batch):
             dst.copy_(src)
         params, noise, keep = rand
@@ -329,6 +356,11 @@ class GraphedTrainer:
         self.noise.copy_(noise); self.keep.copy_(keep)
         self.weights.copy_(torch.as_tensor(weights, dtype=torch.float32))
         self.plasticity.copy_(torch.as_tensor(plasticity, dtype=torch.float32))
-        self.act_lr.fill_(self.lr * float(actuator))
+        scales = dict(scales or {})
+        scales.setdefault("actuator", actuator)
+        for name, t in self.part_lr.items():
+            scale = float(scales.get(name, 1.0))
+            t.fill_(self.lr * scale)
+            self.part_open[name].fill_(1.0 if scale > 0 else 0.0)
         self.graph.replay()
         return self.out
