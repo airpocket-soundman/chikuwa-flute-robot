@@ -1,6 +1,23 @@
 # 実機の手順書: 較正 → デジタルツイン → 演奏
 
-更新日: 2026-11-19（2b を追加）。部品が届いたら、この順に進める。前提の配線・ファームウェア・UNO Q の準備は [yamabiko_real.md](yamabiko_real.md) のとおり。
+更新日: 2026-12-09（モーター交換後の取り直しを追加）。部品が届いたら、この順に進める。前提の配線・ファームウェア・UNO Q の準備は [yamabiko_real.md](yamabiko_real.md) のとおり。
+
+## モーターを交換したあと取り直すもの（2026-12-09）
+
+モーターに依るのは**ツイン（速さ・トルク・摩擦・不感帯）と、それを使って学んだ演奏 NN・弁 NN**だけ。
+耳・記憶・調・終わりの判定の NN はモーターに依らないので、そのまま使う。
+
+```
+bash scripts/yamabiko_refit_motor.sh runs/real/calibration_y1f80_06.npz y1f80_06
+```
+
+1. 向きの確認（`pwm > 0` で音が上がるか。逆なら全部に `--flip`）と較正（演奏ページの「キャリブレーション」でよい）
+2. 較正の記録を PC に取る（`scp unoq:/home/arduino/yamabiko/runs/real/… runs/real/`。adb が使えないときは ssh）
+3. 上のスクリプト: ツインの当てはめ → 演奏 NN の学び直し（`runs/tick20/chain_off2.sh` と同じ条件で step8p8 の重みから）→ 弁 NN
+4. 新しい `models/<step>/` を作って ONNX に書き出し、シミュレーターで step8p9 と並べて確かめる（スクリプトが手順を表示する）
+5. 実機で `scripts/yamabiko_step_eval.py --steps <新しい版> classic` を回す
+
+ツインの再現誤差が 10 cent を大きく超えるときは、較正のやり直し（`--max-pwm` と `--sweep` を見直す）。
 
 ## 0. 較正の前に確かめること（新しい機構では必ず）
 
