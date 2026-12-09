@@ -272,6 +272,7 @@ class Stopped(Exception):
 
 
 MAX_RECORD_S = 30.0       # a recording ends at the second press, or here
+SILENCE_S = 1.2           # the quiet after the whistle that ends a step8 recording by itself
 COLLECT_DIR = pathlib.Path(__file__).resolve().parents[1] / "runs" / "real" / "whistle_data"   # recordings only
 COLLECT_KINDS = {"whistle": "口笛", "quiet": "無音・部屋の音", "other": "話し声など"}
 STEP_FILE = pathlib.Path(__file__).resolve().parents[1] / "runs" / "web_step.txt"   # the step chosen last
@@ -299,7 +300,8 @@ class WhistleJob:
     def __init__(self, bench, server_port, profiles):
         self.bench, self.server_port = bench, server_port
         self.profiles = profiles                  # models/<step>/profile.json, any of them runnable
-        self.step = self._saved_step() or latest(profiles)
+        heads = [n for n, pr in profiles.items() if pr.get("heads_path")]      # the newest step8 to start on
+        self.step = self._saved_step() or (heads[-1] if heads else latest(profiles))
         self.lock = threading.Lock()
         self.state = {"phase": "idle", "message": "ボタンを押すと録音が始まります"}
         self.thread = None
@@ -361,18 +363,21 @@ class WhistleJob:
         return {"started": True}
 
     def start(self, quantize=False, step=None):
+        """Record a song.  step8 / step8p only listen: what they heard is kept and nothing is played (phase
+        "ready"), so "again" (practice) is what plays it, every press a practice play."""
         if self.tuning is None and not self.collect:
             raise ValueError(NEED_CALIBRATION)
         if step:
             self.choose(step) if step != self.step else None
         profile = self.profiles[self.step]
         if profile.get("heads_path"):                 # step8 / step8p: one object listens, plays, practises
-            return self._launch(self._step8, profile, "listen", first="step8 の準備中")
+            return self._launch(self._step8, profile, "listen", SILENCE_S, first="録音の準備中")
         return self._launch(self._run, bool(quantize), profile)
 
-    def memorize(self, step=None, silence_s=1.2):
-        """step8 only (the talk's demo): listen to the example and keep it, ending by itself after ``silence_s``
-        of silence; nothing is played (phase "ready").  "again" (replay) plays it, better with each play."""
+    def memorize(self, step=None, silence_s=SILENCE_S):
+        """step8 only: listen to the example and keep it, ending by itself after ``silence_s`` of silence;
+        nothing is played (phase "ready").  "again" (replay) plays it, better with each play.  Since 2026-12-09
+        this is what ``start`` does on a step8 version too; it stays for the silence of one's own choosing."""
         if self.tuning is None:
             raise ValueError(NEED_CALIBRATION)
         if step and step != self.step:
@@ -826,8 +831,8 @@ class WhistleJob:
                 self._set(whistle=None, cleaned=None, target=None, voice=None, report=None, heard=None,
                           relative_mae=None, plays_n=0, plays_id=None, archive=None)
                 self._set(phase="record", message=f"{profile['name']}：口笛をどうぞ。" + (
-                              "吹き終わって静かになると、覚えて待ちます" if memorize_s else
-                              "吹き終わったら「録音終了して演奏」（そのまま演奏して、終わると止まります）"),
+                              "吹き終わって静かになると録音が終わり、「練習：もう一度」で吹きます" if memorize_s else
+                              "吹き終わったら「録音終了」（この版はそのまま演奏して、終わると止まります）"),
                           record_began=time.monotonic(), max_seconds=60.0)
             else:
                 stamp = self.song["stamp"]
@@ -869,7 +874,7 @@ class WhistleJob:
             if memorize_s and not result.get("played") and result.get("listened_steps", 0) >= 10:
                 self.song = {"step": profile["name"], "path": None, "voice": None, "stamp": stamp, "pcm": None,
                              "sr": None, "quantize": False, "fixed": True, "step8": profile["name"]}
-                self._set(phase="ready", message="お手本を覚えました。「演奏」で吹きます（押すたびに練習します）",
+                self._set(phase="ready", message="録音しました。「練習：もう一度」で吹きます（押すたびに練習します）",
                           listened_steps=result["listened_steps"])
                 return
             if not result.get("played"):
@@ -1193,8 +1198,8 @@ svg{width:100%;height:auto;display:block}.legend span{display:inline-block;margi
   </div>
   <div class="flow" id="flow">
     <div data-p="idle"><b>① 録音</b>口笛を聞かせます（新しい曲）</div>
-    <div data-p="record"><b>② 録音終了して演奏</b>吹き終わったら。聞き取って、笛が吹きます</div>
-    <div data-p="again"><b>③ もう一度</b>同じ曲をもう一度。練習を重ねるほどうまくなります</div>
+    <div data-p="record"><b>② 録音終了</b>吹き終わったら（静かになると自分で終わります）。ここでは吹きません</div>
+    <div data-p="again"><b>③ 練習：もう一度</b>覚えた曲を吹きます。押すたびに練習を重ねてうまくなります</div>
   </div>
   <div class="row">
     <button id="rec" class="act">録音<small>口笛を聞かせる</small></button>
@@ -1264,7 +1269,7 @@ svg{width:100%;height:auto;display:block}.legend span{display:inline-block;margi
 </main><script>
 const $=id=>document.getElementById(id);
 function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v).trim()}
-const PHASE={idle:"待機中",prepare:"準備中",tune:"キャリブレーション中",record:"録音中",analyse:"聞き取り中",play:"演奏中",ready:"演奏できます",done:"完了",saved:"保存しました",error:"エラー"};
+const PHASE={idle:"待機中",prepare:"準備中",tune:"キャリブレーション中",record:"録音中",analyse:"聞き取り中",play:"演奏中",ready:"録音しました",done:"完了",saved:"保存しました",error:"エラー"};
 function plot(svg,series,H){
   H=H||260;const W=860,L=56,R=10,T=10,B=30;let lo=Infinity,hi=-Infinity,n=1;
   for(const s of series){n=Math.max(n,s.y.length);for(const v of s.y){if(v!==null){lo=Math.min(lo,v);hi=Math.max(hi,v)}}}
@@ -1327,11 +1332,11 @@ async function poll(){
     $("pt").disabled=s.busy||!(s.has_audio||[]).includes("take")}
   $("dot").className="dot "+ph;$("phase").textContent=PHASE[ph]||ph;$("stepnow").textContent=s.step?"・"+s.step:"";
   $("msg").textContent=s.message||"";$("msg").style.color=ph==="error"?css("--warn"):"";
-  const stage=ph==="record"?"record":(s.practice||[]).length&&!s.busy?"again":"idle";
+  const stage=ph==="record"?"record":ph==="ready"||((s.practice||[]).length&&!s.busy)?"again":"idle";
   for(const d of $("flow").children)d.classList.toggle("on",d.dataset.p===stage);
   drawRemain();
   const rec=$("rec"),serverBusy=s.busy&&["tune","play"].includes(ph);
-  rec.firstChild.textContent=ph==="record"?"録音終了して演奏":"録音";rec.classList.toggle("record",ph==="record");
+  rec.firstChild.textContent=ph==="record"?"録音終了":"録音";rec.classList.toggle("record",ph==="record");
   const cal=!!s.tuning;
   rec.disabled=(s.busy&&ph!=="record")||(!cal&&ph!=="record"&&!s.collect);
   $("again").disabled=s.busy||!s.has_song||!cal;
@@ -1484,6 +1489,23 @@ def make_handler(bench: Bench, whistle: "WhistleJob"):
     return Handler
 
 
+def shown_profiles(profiles, steps=None):
+    """The versions the page and the panel offer: by default the newest step8 (the one with the heads) and
+    "classic" to compare it with -- the other steps stay in models/ for the tests and the simulator, out of the
+    way on the rig (2026-12-09).  ``steps``: "all", or the names to show, comma separated."""
+    if steps and steps.strip() == "all":
+        return profiles
+    if steps:
+        names = [n.strip() for n in steps.split(",") if n.strip()]
+        missing = [n for n in names if n not in profiles]
+        if missing:
+            raise SystemExit(f"no such step: {', '.join(missing)} (have: {', '.join(profiles)})")
+    else:
+        step8 = [n for n, pr in profiles.items() if pr.get("heads_path")]
+        names = ([step8[-1]] if step8 else []) + [n for n in ("classic",) if n in profiles]
+    return {n: profiles[n] for n in names} or profiles
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
@@ -1492,9 +1514,11 @@ def main():
                     help="do not calibrate the flute once the page starts (it sounds the flute for ~10 s)")
     ap.add_argument("--no-button", action="store_true", help="do not start and stop with the board's EXEC button")
     ap.add_argument("--no-panel", action="store_true", help="do not drive the touch panel (Tab5 on I2C)")
+    ap.add_argument("--steps", default=None,
+                    help='the versions to offer, comma separated, or "all" (default: the newest step8 and classic)')
     args = ap.parse_args()
     bench = Bench(args.server_port)
-    whistle = WhistleJob(bench, args.server_port, load_profiles())
+    whistle = WhistleJob(bench, args.server_port, shown_profiles(load_profiles(), args.steps))
     httpd = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(bench, whistle))
     if not args.no_calibrate_at_start:
         whistle.calibrate_at_start()

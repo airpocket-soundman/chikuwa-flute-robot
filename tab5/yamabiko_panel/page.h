@@ -13,10 +13,11 @@ constexpr uint8_t FLAG_BUSY = 1, FLAG_HAS_SONG = 2, FLAG_COLLECT = 4, FLAG_SERVE
 constexpr uint8_t EV_STEP = 0x10, EV_CALIBRATE = 0x11, EV_ARCHIVE = 0x12;
 constexpr uint8_t EV_RECORD = 0x13, EV_FINISH = 0x14, EV_AGAIN = 0x15;   // the panel's record / end / again
 constexpr uint8_t EV_RESET = 0x16;                                      // stop everything and reset
-static const char *PHASES[] = {"idle", "prepare", "tune", "record", "analyse", "play", "done", "saved", "error"};
+static const char *PHASES[] = {"idle", "prepare", "tune", "record", "analyse", "play", "done", "saved", "error",
+                               "ready"};
 static const char *PHASE_JA[] = {"待機中", "準備中", "キャリブレーション中", "録音中", "聞き取り中",
-                                 "演奏中", "完了", "保存しました", "エラー"};
-enum Phase { IDLE, PREPARE, TUNE, RECORD, ANALYSE, PLAY, DONE, SAVED, ERROR_ };
+                                 "演奏中", "完了", "保存しました", "エラー", "録音しました"};
+enum Phase { IDLE, PREPARE, TUNE, RECORD, ANALYSE, PLAY, DONE, SAVED, ERROR_, READY, PHASE_N };
 
 struct Page {
   uint8_t format = 0, phase = 0, flags = 0, step = 0;
@@ -60,7 +61,7 @@ inline bool parse(const uint8_t *data, size_t n, Page &pg) {
   q.format = r.u8();
   if (q.format != 1) return false;
   q.phase = r.u8();
-  if (q.phase > 8) q.phase = 0;
+  if (q.phase >= PHASE_N) q.phase = 0;       // a name this build does not know yet reads as idle
   q.flags = r.u8();
   q.step = r.u8();
   uint8_t n_steps = r.u8();

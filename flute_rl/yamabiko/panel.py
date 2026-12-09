@@ -35,7 +35,9 @@ import struct
 
 FORMAT = 1
 NO_VALUE = -32768
-PHASES = ["idle", "prepare", "tune", "record", "analyse", "play", "done", "saved", "error"]
+PHASES = ["idle", "prepare", "tune", "record", "analyse", "play", "done", "saved", "error",
+          "ready"]          # "ready": recorded and held, nothing played yet (new names go at the end,
+                            # so a panel of an older build reads the ones it knows unchanged)
 FLAG_BUSY, FLAG_HAS_SONG, FLAG_COLLECT, FLAG_SERVER_BUSY, FLAG_ARCHIVE, FLAG_CALIBRATED = 1, 2, 4, 8, 16, 32
 EV_STEP, EV_CALIBRATE, EV_ARCHIVE = 0x10, 0x11, 0x12
 EV_RECORD, EV_FINISH, EV_AGAIN = 0x13, 0x14, 0x15     # the panel's record / end and play / again

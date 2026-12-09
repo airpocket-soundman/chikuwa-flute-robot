@@ -181,9 +181,10 @@ static void draw_button(int i) {
   if (i == B_CAL && !need_cal) cv.drawRoundRect(r.x, r.y, r.w, r.h, 16, LINE);
   cv.setTextColor(tc);
   bool holding = (int32_t)(millis() - stop_hold_until) < 0;
-  const char *label[] = {pg.phase == page::RECORD ? "録音終了して演奏" : "録音", "練習：もう一度", "キャリブレーション",
+  const char *label[] = {pg.phase == page::RECORD ? "録音終了" : "録音", "練習：もう一度", "キャリブレーション",
                          holding ? "止めています" : "止める"};
-  const char *sub[] = {pg.phase == page::RECORD ? "吹き終わったら" : "口笛を聞かせる", "同じ曲をもう一度",
+  const char *sub[] = {pg.phase == page::RECORD ? "吹き終わったら（吹きません）" : "口笛を聞かせる",
+                       pg.phase == page::READY ? "覚えた曲を吹く" : "同じ曲をもう一度",
                        "その日の笛を測る（約 10 秒鳴る）", "動いているものを止める"};
   if (need_cal && (i == B_REC || i == B_AGAIN)) sub[i] = "先にキャリブレーション";
   if (need_cal && i == B_CAL) sub[i] = "先にこちら（約 10 秒鳴る）";
