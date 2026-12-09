@@ -74,6 +74,12 @@ def main():
                          "and the calibration's fit is the twin")
     ap.add_argument("--temp", type=float, default=None, help="room temperature [C] if measured")
     ap.add_argument("--plant", default="realistic", help="realistic (simulated rigs) or yamabiko1 (the first real rig)")
+    ap.add_argument("--hold-flute", default=None, metavar="TWIN.JSON",
+                    help="keep the flute's own values (tube, temperature, offset) of an earlier twin and fit only "
+                         "the motor: for a motor changed on an unchanged flute")
+    ap.add_argument("--trust-cents", type=float, nargs=2, default=None, metavar=("LOW", "HIGH"),
+                    help="pitch outside this counts as not heard: the flute turning over at the top, and the "
+                         "pitch reader's octave mistakes, which no twin can reproduce")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); device = args.device
     config = PhysicalPlantConfig.named(args.plant, **({"temp_c": args.temp} if args.temp is not None else {}))
@@ -81,8 +87,21 @@ def main():
     logs = load_logs(args.calibration, device)
     for path in args.songs:
         logs += load_logs(path, device)
+    if args.trust_cents:
+        low, high = args.trust_cents
+        for one in logs:
+            kept = one.valid & (one.heard >= low) & (one.heard <= high)
+            dropped = int((one.valid & ~kept).sum())
+            if dropped:
+                print(f"dropping {dropped} of {int(one.valid.sum())} heard steps outside {low:.0f}..{high:.0f} cent")
+            one.valid = kept
     log = joined(logs) if args.joint else concatenate(logs)
-    fit = TwinFitter(plant).fit(log, steps=args.fit_steps)
+    hold = {}
+    if args.hold_flute:
+        old_twin = json.loads(pathlib.Path(args.hold_flute).read_text(encoding="utf-8"))["twin"]
+        hold = {k: old_twin[k] for k in ("tube_offset_m", "temp_offset_c", "flute_offset_cents")}
+        print(f"holding the flute of {args.hold_flute}: " + ", ".join(f"{k} {v:.4g}" for k, v in hold.items()))
+    fit = TwinFitter(plant).fit(log, steps=args.fit_steps, hold=hold)
     twin = fit.parameters
     # Every row is the same rig: keep the calibration row as the twin.
     values = {name: float(value[0]) for name, value in vars(twin).items() if value is not None}

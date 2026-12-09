@@ -42,6 +42,8 @@ def load_profiles(root: pathlib.Path | str = MODELS) -> dict:
             profile["heads_path"] = str(path.parent / profile["heads"])
         if profile.get("graph"):                           # step8p8: the whole step8 as one ONNX graph
             profile["graph_path"] = str(path.parent / profile["graph"])
+        if profile.get("twin_runtime"):                    # the rig to play on, when it is not the actuator's own
+            profile["twin_runtime_path"] = str(path.parent / profile["twin_runtime"])   # (a motor change)
         profile.setdefault("whistle", {})
         profile.setdefault("ear", "yin")
         out[profile["name"]] = profile

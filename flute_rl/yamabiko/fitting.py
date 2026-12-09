@@ -13,6 +13,7 @@ Nothing but the record is used; the rig's true values only score the fit.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -59,6 +60,16 @@ class TwinFitter:
     def __init__(self, plant: DifferentiableMotorFlute):
         self.plant = plant
 
+    def _raw_for(self, name, value, nominal):
+        """The inverse of :meth:`_unpack` for one parameter: the raw number that gives ``value``."""
+        base = float(getattr(nominal, name).reshape(-1)[0])
+        if name in LOG_SCALED:
+            return math.log(max(value, 1e-9) / base)
+        if name == "deadband":
+            v = min(max(value / .6, 1e-6), 1 - 1e-6)
+            return math.log(v / (1 - v))
+        return (value - base) / {"tube_offset_m": .01, "temp_offset_c": 8.0, "flute_offset_cents": 20.0}[name]
+
     def _unpack(self, raw, nominal):
         values = {}
         for name in FITTED:
@@ -89,9 +100,14 @@ class TwinFitter:
             if delay else emitted
         return shifted
 
-    def fit(self, log: PlayLog, delays=(0, 1, 2, 3), steps: int = 300, lr: float = .05) -> TwinFit:
+    def fit(self, log: PlayLog, delays=(0, 1, 2, 3), steps: int = 300, lr: float = .05,
+            hold: dict | None = None) -> TwinFit:
         """Fit every rig once per candidate delay, all candidates in one batch (the delay only shifts the
-        predicted track), and keep the candidate with the smallest heard error per rig."""
+        predicted track), and keep the candidate with the smallest heard error per rig.
+
+        ``hold``: values of :data:`FITTED` to keep at a given number instead of fitting them, e.g. the flute's
+        own values of an earlier twin when only the motor has been changed (2026-12-09).
+        """
         batch, length = log.pwm.shape
         device, dtype = log.pwm.device, log.pwm.dtype
         k = len(delays)
@@ -99,10 +115,18 @@ class TwinFitter:
         pwm, heard, valid = rows(log.pwm), rows(log.heard), rows(log.valid)
         delay_of_row = torch.tensor(delays, device=device).repeat_interleave(batch)
         nominal = self.plant.parameters(k * batch, device, dtype)
-        raw = {name: torch.zeros(k * batch, device=device, dtype=dtype, requires_grad=True) for name in FITTED}
+        hold = dict(hold or {})
+        bad = [name for name in hold if name not in FITTED]
+        if bad:
+            raise ValueError(f"cannot hold {bad}: not fitted ({', '.join(FITTED)})")
+        raw = {name: torch.zeros(k * batch, device=device, dtype=dtype, requires_grad=name not in hold)
+               for name in FITTED}
         with torch.no_grad():
-            raw["deadband"].fill_(float(torch.logit(torch.tensor(max(self.plant.config.deadband, .02) / .6))))
-        optimizer = torch.optim.Adam(raw.values(), lr=lr)
+            if "deadband" not in hold:
+                raw["deadband"].fill_(float(torch.logit(torch.tensor(max(self.plant.config.deadband, .02) / .6))))
+            for name, value in hold.items():                 # the raw value that _unpack turns into ``value``
+                raw[name].fill_(self._raw_for(name, float(value), nominal))
+        optimizer = torch.optim.Adam([v for name, v in raw.items() if name not in hold], lr=lr)
 
         def shifted(params, upto):
             emitted = self.predict(params, pwm[:, :upto], 0)

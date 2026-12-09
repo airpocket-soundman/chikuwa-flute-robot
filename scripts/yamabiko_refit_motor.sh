@@ -15,12 +15,13 @@ CAL="${1:?give the calibration .npz pulled from the UNO Q}"
 TAG="${2:-$(basename "$CAL" .npz)}"
 O="runs/refit_$TAG"
 BASE="${BASE:-models/step8p8}"          # the actuator and valve to start from (step8p8 / step8p9 share them)
+PLANT="${PLANT:-yamabiko1_fan80}"      # the fan the step8 profiles use ("fan": 0.8); yamabiko1 is fan 50 %
 FIT_STEPS="${FIT_STEPS:-300}"
 TRAIN_STEPS="${TRAIN_STEPS:-400}"
 mkdir -p "$O"
 
 # 1. the twin: the motor's speed and torque, the friction, the deadband, the tube and the delays
-python scripts/yamabiko_twin_fit.py "$CAL" --out "$O/twin" --plant yamabiko1 --fit-steps "$FIT_STEPS" \
+python scripts/yamabiko_twin_fit.py "$CAL" --out "$O/twin" --plant "$PLANT" --fit-steps "$FIT_STEPS" \
     2>&1 | tee "$O/twin.log"
 
 # 2. the actuator network, re-learnt around the new twin (the flags of runs/tick20/chain_off2.sh: 20 ms tick,
