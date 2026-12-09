@@ -1,0 +1,29 @@
+{
+  "name": "step8r3",
+  "title": "step8r3: step8r2 から曲の頭を最初の音で埋める規則を外した（保持のゲート NN の値をそのまま）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_ear_02s_runtime.npz",
+  "valve_runtime": "valve_t20_ear_01_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02kh_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": true,
+  "graph": "onnx/step8_run.onnx",
+  "start_fill": false
+}

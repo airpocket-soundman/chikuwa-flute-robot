@@ -149,7 +149,7 @@ def keyset_key(a, raw, voice):
     return float(a["mem.keyset.mid"]) - m + KEYSET_HALF * float((a["mem.keyset.rho2.w"] @ z + a["mem.keyset.rho2.b"])[0])
 
 
-def hold_pitch(a, raw, voice):
+def hold_pitch(a, raw, voice, fill_start: bool = True):
     """The memory's hold head (scripts/yamabiko_hold_train.py, arrays ``mem.hold.*``): the recalled pitch carried
     through the rests by a gated cell, the gate from the voice probability: h = g r + (1 - g) h, s = g + (1 - g) s,
     held = h / s; before the first instant with s >= 0.5, that instant's."""
@@ -164,7 +164,7 @@ def hold_pitch(a, raw, voice):
         held[t] = h / max(s, 1e-6)
         if first is None and s >= .5:
             first = t
-    if first is not None:
+    if first is not None and fill_start:
         held[:first] = held[first]
     return held
 

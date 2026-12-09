@@ -86,7 +86,7 @@ class Graph(G):
         return self.n("Where", [cond, a, b], name, f"switch/{name}")
 
 
-def build(profile, sound_only=False, top_cut=True, soft_voice=False):
+def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=True):
     load = lambda p: {k: np.asarray(v) for k, v in np.load(p).items()}  # noqa: E731
     ear, mem = load(profile["ear_runtime_path"]), load(profile["memory_runtime_path"])
     act, valve, heads = load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"])
@@ -341,7 +341,8 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False):
     mref = g.n("Max", [g.n("GatherElements", [S["MAS"], mid], "key_mass_mid", "key/mass_mid", axis=1), c("key/m_eps", [[1e-6]])],
                "mass_ref_new", "key/mass_ref")
     raw_f = S["RAW"]
-    if hold and "mem.hold.0.w" in mem:
+    hold_head = hold and "mem.hold.0.w" in mem
+    if hold_head:
         # the memory's hold head (score_memory.hold_pitch): h = g r + (1 - g) h, s = g + (1 - g) s, held = h / s, the
         # gate from the voice probability.  The whole song at once: inside each stretch of CHUNK instants by its
         # decay matrix, then the stretches' ends carried by theirs
@@ -384,11 +385,14 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False):
         h = g.n("Reshape", [h, "hold/row"], "hold_h_row", "hold/h_row")
         s_ = g.n("Reshape", [s_, "hold/row"], "hold_s_row", "hold/s_row")
         held = g.n("Div", [h, g.n("Max", [s_, c("hold/s_eps", 1e-6)], "hold_smax", "hold/s_floor")], "hold_held", "hold/held")
+        if not start_fill:      # before the first note the cell's own pitch, no rule filling it with the first note's
+            raw_f = held
+    if hold_head and start_fill:
         first_s = g.n("ArgMax", [g.n("Cast", [g.n("GreaterOrEqual", [s_, half], "hold_seen", "hold/seen")], "hold_seen_f", "hold/seen_f", to=F)],
                       "hold_first", "hold/first", axis=1, keepdims=1)                                       # (1, 1)
         front = g.n("GatherElements", [held, first_s], "hold_front", "hold/front", axis=1)
         raw_f = g.where(g.n("Less", [c("hold/pos_i", np.arange(NB)[None], np.int64), first_s], "hold_before", "hold/before"), front, held, "hold_raw")
-    elif hold:
+    elif hold and not hold_head:
         # every instant's pitch: its own in a note, the last note's in a rest, the first note's before it.  The
         # voiced instants' places in order (scattered at their count), read back at each instant's count
         vb = g.n("And", [nmask, g.n("GreaterOrEqual", [S["VOI"], half], "hold_v", "hold/voiced")], "hold_vb", "hold/voiced_in")
@@ -573,7 +577,8 @@ def main():
     prof = load_profiles()[args.step]
     out = pathlib.Path(args.out or pathlib.Path(prof["runtime_path"]).parent / "onnx" / "step8_run.onnx")
     model = build(prof, sound_only=args.sound_only or bool(prof.get("sound_only")),
-                  top_cut=not (args.no_top_cut or prof.get("top_cut") is False), soft_voice=bool(prof.get("soft_voice")))
+                  top_cut=not (args.no_top_cut or prof.get("top_cut") is False), soft_voice=bool(prof.get("soft_voice")),
+                  start_fill=prof.get("start_fill") is not False)
     out.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(model, out)
     print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")

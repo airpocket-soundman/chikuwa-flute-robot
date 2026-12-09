@@ -159,7 +159,7 @@ def memory_cache(memory):
 
 class Step8:
     def __init__(self, ear, memory_arrays, actuator_arrays, valve_arrays, heads, max_cents_above: float = 250.0,
-                 key_practice=None, soft_voice=False):
+                 key_practice=None, soft_voice=False, start_fill=True):
         self.ear = ear
         from .key_practice import KeyPractice
         self.key_practice = KeyPractice(key_practice) if key_practice is not None else None
@@ -169,6 +169,7 @@ class Step8:
         self.high = float(memory_arrays["mem.high"])
         self.max_cents_above = max_cents_above
         self.soft_voice = soft_voice
+        self.start_fill = start_fill          # the rule filling the song's start with its first note
         # the networks' step in 10 ms steps: the actuator's, the valve's and the memory's must agree
         k = int(actuator_arrays["nn.tick"]) if "nn.tick" in actuator_arrays else 1
         kv = int(valve_arrays["valve.tick"]) if "valve.tick" in valve_arrays else 1
@@ -193,7 +194,8 @@ class Step8:
                    load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"]),
                    key_practice=load(profile["key_practice_path"]) if profile.get("key_practice_path") else None,
                    soft_voice=bool(profile.get("soft_voice")),
-                   max_cents_above=float("inf") if profile.get("top_cut") is False else 250.0)
+                   max_cents_above=float("inf") if profile.get("top_cut") is False else 250.0,
+                   start_fill=profile.get("start_fill") is not False)
 
     def reset(self):
         self.mode = IDLE
@@ -377,7 +379,7 @@ class Step8:
                         self.memory._rawvals = (raw, voice)          # for key practice (the pitch before the key)
                         if "mem.hold.0.w" in self.memory.a and n:     # the memory's hold head: the rests' pitch
                             from .score_memory import hold_pitch
-                            self.memory._hold_cents = np.clip(hold_pitch(self.memory.a, raw[:n], voice[:n]) + shift,
+                            self.memory._hold_cents = np.clip(hold_pitch(self.memory.a, raw[:n], voice[:n], self.start_fill) + shift,
                                                         self.memory.low, self.memory.high)
                         for i in range(self._upto):
                             self.memory._reads.setdefault(i, (float(cents[i]), float(voice[i]), float(mass[i])))

@@ -1,0 +1,28 @@
+{
+  "name": "step8r1",
+  "title": "step8r1: step8 のやり直し 1 段目。演奏 NN と弁 NN を、笛の音を耳 NN で聞く形で学び直した（入力は音とボタンだけ、上端で捨てる規則なし、ツインを参照しない）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_ear_01_runtime.npz",
+  "valve_runtime": "valve_t20_ear_01_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02kh_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": false,
+  "graph": "onnx/step8_run.onnx"
+}
