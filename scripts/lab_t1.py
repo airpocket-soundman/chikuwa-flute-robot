@@ -89,6 +89,8 @@ def main():
     ap.add_argument("--block-dim", type=int, default=16)
     ap.add_argument("--lam", type=float, default=0.0, help="blocks: cost of the wiring (times the mean gate)")
     ap.add_argument("--lam-warm", type=int, default=2000, help="blocks: training steps over which the cost is ramped up")
+    ap.add_argument("--density", type=float, default=1.0, help="blocks: share of connections there at the start")
+    ap.add_argument("--rewire-every", type=int, default=0, help="blocks: cut / grow / sprout connections every N steps")
     ap.add_argument("--init-agent", default="", help="start from these weights (re-learning after a change)")
     ap.add_argument("--rig", default="", help="JSON overrides of the yamabiko1 twin (a changed rig), for training and evaluation")
     ap.add_argument("--look", type=int, nargs="+", default=[0, 3, 6, 10, 16], help="frames ahead the memory is read")
@@ -114,7 +116,7 @@ def main():
     task = LabTask()
     agent = Agent(AgentConfig(ear_act=args.ear_act, hidden=args.hidden, value=args.value, oracle=args.oracle, look=tuple(args.look),
                               actuator=args.actuator, blocks=args.blocks, block_dim=args.block_dim, lam=args.lam,
-                              lam_warm=args.lam_warm)).to(device)
+                              lam_warm=args.lam_warm, density=args.density, rewire=args.rewire_every > 0)).to(device)
     keys = time_keys(task.steps, agent.cfg.keys, device)
     bank_g = torch.Generator(device).manual_seed(777)
     bank = [synth_batch(task, 64, bank_g, device) for _ in range(4)]
@@ -127,6 +129,9 @@ def main():
     eval_plant = DifferentiableMotorFlute(plant_config(**rig))
     if args.init_agent:
         agent.load_state_dict(torch.load(args.init_agent))
+
+    trainers, rewires = [], []
+    rewire_g = torch.Generator(device).manual_seed(args.seed + 555)
 
     def trainer(parameters, lr, detach_parts=(), actuator=None, parts=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture
@@ -157,6 +162,7 @@ def main():
             return step, 0
         tr = GraphedTrainer(agent, task, keys, plant, parameters, lr, args.batch, g, detach_parts=detach_parts,
                             actuator=actuator, parts=parts, fresh_open=not args.keep_adam)
+        trainers.append(tr)
 
         def step(weights=(0.0, 0.0), plasticity=(1.0, 1.0), act=1.0, scales=None):
             return tr.step(synth_batch(task, args.batch, g, device), draw(task, plant, args.batch, g, device),
@@ -259,6 +265,9 @@ def main():
                 step((w["ear"], w["memory"]), (pe, pm), reg.plasticity.get("actuator", 1.0),
                      {"ear": float(w["ear"] > 0 or pe > 0), "memory": float(w["memory"] > 0 or pm > 0)})
             played += 1
+            if args.rewire_every and played % args.rewire_every == 0:
+                st = agent.gru.rewire(trainers[-1].opt if trainers else None, rewire_g)
+                rewires.append({"played": played, **st})
             if played % args.interval == 0:
                 new_whole, ear_l, rec_l = probe_loss()
                 progress = (whole - new_whole) / max(whole, 1e-4)
@@ -286,6 +295,8 @@ def main():
             played += 1
             if played % args.eval_every == 0:
                 log(args.mode, s + 1, played)
+    if rewires:
+        curve.append({"rewires": rewires})
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_suffix(".json").write_text(json.dumps({"args": vars(args), "curve": curve}, indent=1))

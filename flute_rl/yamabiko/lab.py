@@ -133,6 +133,8 @@ class AgentConfig:
     block_dim: int = 16
     lam: float = 0.0               # blocks: the cost of the wiring (times the mean gate), reached after lam_warm steps
     lam_warm: int = 2000
+    density: float = 1.0           # blocks: the share of possible connections there at the start (a random graph)
+    rewire: bool = False           # blocks: connections are cut and grown during training (BlockActuator.rewire)
 
 
 class Agent(nn.Module):
@@ -200,11 +202,21 @@ class BlockActuator(nn.Module):
 
     N blocks, each a small GRU of the same shape (own weights).  The input is split into sources: one per memory
     read (t + look, and the mean) and one for the feedback (heard pitch, heard-valid, last pwm), each projected to
-    the block width by a stem.  Every connection has a gate sigmoid(logit) (is it there) and a strength tanh(w)
-    (signed, bounded): sources -> blocks (G_in), blocks at t-1 -> blocks (G_bb, no self loops: a block keeps its own
-    state anyway), blocks -> the head (G_out), and whether a block is used at all (u).  The cost of the wiring is
-    lam times the mean gate, ramped up over lam_warm training steps.  The state is (B, N * d), so the play's loop
-    treats it like the GRU's."""
+    the block width by a stem.  A connection is there if its mask is 1; a connection that is there has a gate
+    sigmoid(logit) and a strength tanh(w) (signed, bounded): sources -> blocks (in), blocks at t-1 -> blocks (bb, no
+    self loops: a block keeps its own state anyway), blocks -> the head (out), and whether a block is used (use).
+    The cost of the wiring is lam times the mean gate of the connections there, ramped up over lam_warm steps.
+
+    Rewiring (``rewire``, called every few hundred training steps outside the play): the masks start as a random
+    graph of the given density; a connection is cut when it has stayed weak (|gate * strength| below ``cut_below``)
+    over two checks in a row and is older than ``grace`` checks; a missing connection grows when the gradient the
+    loss puts on it (summed since the last check, read off zero "probe" tensors added to the wiring) is larger than
+    ``grow_on`` times the mean on the connections there (at most ``grow_max`` of the connections there per check): two different criteria, so a connection neither flickers
+    on and off (hysteresis); and a few missing connections sprout at random (``sprout`` per check), kept only if
+    they become useful.
+
+    Everything that does not change along the play (gates, the reads' stems and their wiring) is computed once per
+    play in ``begin``; ``step`` does the per-frame part only (fewer kernels per frame)."""
 
     def __init__(self, cfg: AgentConfig):
         super().__init__()
@@ -223,33 +235,70 @@ class BlockActuator(nn.Module):
         self.Wh = nn.Parameter(torch.randn(N, 3 * d, d) / math.sqrt(d))
         self.bi = nn.Parameter(torch.zeros(N, 3 * d))
         self.bh = nn.Parameter(torch.zeros(N, 3 * d))
-        self.register_buffer("off_diag", 1 - torch.eye(N))
+        off = 1 - torch.eye(N)
+        self.register_buffer("off_diag", off)
+        dens = cfg.density
+        self.register_buffer("in_mask", (torch.rand(N, S) < dens).float() if dens < 1 else torch.ones(N, S))
+        self.register_buffer("bb_mask", ((torch.rand(N, N) < dens).float() if dens < 1 else torch.ones(N, N)) * off)
+        for k in ("in", "bb"):
+            shape = getattr(self, k + "_mask").shape
+            self.register_buffer(k + "_probe", torch.zeros(shape))      # gradient readers (rewiring only)
+            self.register_buffer(k + "_drive", torch.zeros(shape))      # the probes' gradients summed since the last check
+            self.register_buffer(k + "_age", torch.zeros(shape))
+            self.register_buffer(k + "_weak", torch.zeros(shape))
         self.register_buffer("lam", torch.tensor(float(cfg.lam)))
         self.register_buffer("trained", torch.tensor(0.0))
         self.lam_warm = max(1, cfg.lam_warm)
+        self.rewiring = cfg.rewire
         self.mask = None    # analysis: {"in": (N, S), "bb": (N, N), "out": (N,), "use": (N,)} multiplied onto the gates
 
     def gates(self):
-        g = {"in": torch.sigmoid(GATE_SCALE * self.in_logit),
-             "bb": torch.sigmoid(GATE_SCALE * self.bb_logit) * self.off_diag,
+        g = {"in": torch.sigmoid(GATE_SCALE * self.in_logit) * self.in_mask,
+             "bb": torch.sigmoid(GATE_SCALE * self.bb_logit) * self.bb_mask,
              "out": torch.sigmoid(GATE_SCALE * self.out_logit),
              "use": torch.sigmoid(GATE_SCALE * self.use_logit)}
         if self.mask is not None:
             g = {k: v * self.mask[k] if k in self.mask else v for k, v in g.items()}
         return g
 
-    def forward(self, x, h):
-        B = x.shape[0]
-        N, d, G, V = self.N, self.d, self.G, self.V
-        h = h.view(B, N, d)
-        reads = x[:, :G * V].view(B, G, V)
-        src = torch.cat([torch.einsum("bgv,gvd->bgd", reads, self.stem_reads), self.stem_fb(x[:, G * V:])[:, None]], 1)
+    @torch.no_grad()
+    def collect(self):
+        """After a training step: add the probes' gradients (each step's, overwritten by the next) to the drives."""
+        for k in ("in", "bb"):
+            p = getattr(self, k + "_probe")
+            if p.grad is not None:
+                getattr(self, k + "_drive").add_(p.grad)
+
+    def probes(self):
+        """The rewiring's gradient readers, made leaves that take a gradient."""
+        for p in (self.in_probe, self.bb_probe):
+            p.requires_grad_(True)
+        return [self.in_probe, self.bb_probe]
+
+    def begin(self, reads):
+        """Once per play: the wiring and the reads' part of every block's input for all frames."""
+        if self.rewiring and not self.in_probe.requires_grad:
+            self.in_probe.requires_grad_(True); self.bb_probe.requires_grad_(True)
+        B, T, _ = reads.shape
         g = self.gates()
         a_in = g["in"] * torch.tanh(self.in_w)
         a_bb = g["bb"] * torch.tanh(self.bb_w)
-        m = torch.einsum("ns,bsd->bnd", a_in, src) + torch.einsum("nj,bjd->bnd", a_bb, h * g["use"][None, :, None])
-        gx = torch.einsum("bnd,nkd->bnk", m, self.Wi) + self.bi
-        gh = torch.einsum("bnd,nkd->bnk", h, self.Wh) + self.bh
+        if self.rewiring and torch.is_grad_enabled():
+            a_in = a_in + self.in_probe
+            a_bb = a_bb + self.bb_probe
+        src = torch.einsum("btgv,gvd->btgd", reads.reshape(B, T, self.G, self.V), self.stem_reads)
+        self._m_reads = torch.einsum("ng,btgd->btnd", a_in[:, :self.G], src)
+        self._a_fb = a_in[:, self.G][None, :, None]
+        self._a_bb = a_bb * g["use"][None, :]                  # a block's state reaches others only if it is used
+        self._out = g["out"] * g["use"]
+
+    def step(self, t, fb, h):
+        B = fb.shape[0]
+        N, d = self.N, self.d
+        h = h.view(B, N, d)
+        m = self._m_reads[:, t] + self._a_fb * self.stem_fb(fb)[:, None] + torch.einsum("nj,bjd->bnd", self._a_bb, h)
+        gx = torch.baddbmm(self.bi[:, None], m.transpose(0, 1), self.Wi.transpose(1, 2)).transpose(0, 1)
+        gh = torch.baddbmm(self.bh[:, None], h.transpose(0, 1), self.Wh.transpose(1, 2)).transpose(0, 1)
         xr, xz, xn = gx.chunk(3, -1)
         hr, hz, hn = gh.chunk(3, -1)
         r, z = torch.sigmoid(xr + hr), torch.sigmoid(xz + hz)
@@ -257,16 +306,60 @@ class BlockActuator(nn.Module):
         return ((1 - z) * n + z * h).reshape(B, N * d)
 
     def structure_cost(self):
-        """lam (ramped) times the mean of every gate; counts the training steps (calls with grad enabled)."""
+        """lam (ramped) times the mean gate of the connections there; counts the training steps."""
         g = self.gates()
-        mean = torch.cat([v.reshape(-1) for v in g.values()]).sum() / (sum(v.numel() for v in g.values()) - self.N)
+        total = g["in"].sum() + g["bb"].sum() + g["out"].sum() + g["use"].sum()
+        count = self.in_mask.sum() + self.bb_mask.sum() + 2 * self.N
         if torch.is_grad_enabled():
             self.trained.add_(1.0)
-        return self.lam * (self.trained / self.lam_warm).clamp(max=1.0) * mean
+        return self.lam * (self.trained / self.lam_warm).clamp(max=1.0) * total / count
+
+    @torch.no_grad()
+    def rewire(self, opt=None, generator=None, cut_below=.03, grow_on=2.0, grow_max=.1, sprout=.01, grace=3, init=.2):
+        """Cut, grow and sprout connections (see the class); resets Adam's state on the connections that grow.
+        Returns counts."""
+        stats = {}
+        for k, valid in (("in", None), ("bb", self.off_diag)):
+            M = getattr(self, k + "_mask")
+            age, weak = getattr(self, k + "_age"), getattr(self, k + "_weak")
+            logit, w = getattr(self, k + "_logit"), getattr(self, k + "_w")
+            on = M > 0
+            strength = (torch.sigmoid(GATE_SCALE * logit) * torch.tanh(w)).abs()
+            weak.copy_(torch.where(on & (strength < cut_below), weak + 1, torch.zeros_like(weak)))
+            cut = on & (weak >= 2) & (age >= grace)
+            signed = getattr(self, k + "_drive")
+            drive = signed.abs()
+            cand = ~on if valid is None else ~on & (valid > 0)
+            ref = (drive * on).sum() / on.sum().clamp_min(1)
+            grow = cand & (drive > grow_on * ref) & (ref > 0)
+            limit = max(1, int(grow_max * float(on.sum())))       # at most this many grow per check: the strongest
+            if int(grow.sum()) > limit:
+                top = torch.where(grow, drive, torch.full_like(drive, -1.0)).flatten().topk(limit).indices
+                grow = torch.zeros_like(grow).flatten().index_fill_(0, top, True).view_as(grow)
+            r = torch.rand(M.shape, device=M.device, generator=generator)
+            sprouted = cand & ~grow & (r < sprout)
+            new = grow | sprouted
+            M.masked_fill_(cut, 0.0)
+            M.masked_fill_(new, 1.0)
+            age.add_(1.0).masked_fill_(new | cut, 0.0)
+            weak.masked_fill_(new | cut, 0.0)
+            sign = torch.where(drive > 0, -torch.sign(signed), torch.where(r < sprout / 2, 1.0, -1.0))
+            w.copy_(torch.where(new, sign * math.atanh(init * 2), w))      # gate .5 x strength .4 = .2
+            logit.masked_fill_(new, 0.0)
+            if opt is not None:
+                for q in (w, logit):
+                    st = opt.state.get(q, {})
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        if key in st:
+                            st[key].masked_fill_(new, 0.0)
+            signed.zero_()
+            stats[k] = {"there": int(M.sum()), "cut": int(cut.sum()), "grew": int(grow.sum()),
+                        "sprouted": int(sprouted.sum())}
+        return stats
 
 
 class BlockHead(nn.Module):
-    """pwm and valve from the blocks' states through the output gates."""
+    """pwm and valve from the blocks' states through the output gates (computed in ``BlockActuator.begin``)."""
 
     def __init__(self, cell: BlockActuator):
         super().__init__()
@@ -275,9 +368,8 @@ class BlockHead(nn.Module):
 
     def forward(self, h):
         cell = self._cell[0]
-        g = cell.gates()
         hb = h.view(h.shape[0], cell.N, cell.d)
-        return self.lin(torch.einsum("n,bnd->bd", g["out"] * g["use"], hb))
+        return self.lin(torch.einsum("n,bnd->bd", cell._out, hb))
 
 
 def draw(task: LabTask, plant, B: int, generator, device="cuda"):
@@ -342,11 +434,17 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     heard = torch.full((B,), cfg.home_cents, device=device)
     valid = torch.zeros(B, device=device)
     played, probs, pwms = [], [], []
+    blocks = isinstance(agent.gru, BlockActuator)
+    if blocks:
+        agent.gru.begin(reads)
     for t in range(T):
-        x = torch.cat([reads[:, t], ((heard - FLUTE_MID) / FLUTE_SCALE)[:, None], valid[:, None], pwm[:, None]], 1)
+        fb = torch.stack([(heard - FLUTE_MID) / FLUTE_SCALE, valid, pwm], 1)
         if agent.cfg.oracle:
-            x = torch.cat([x, tn[:, t, None]], 1)
-        h = agent.gru(x, h)
+            fb = torch.cat([fb, tn[:, t, None]], 1)
+        if blocks:
+            h = agent.gru.step(t, fb, h)
+        else:
+            h = agent.gru(torch.cat([reads[:, t], fb], 1), h)
         o = agent.out(h)
         pwm = torch.tanh(o[:, 0])
         p = torch.sigmoid(o[:, 1])
@@ -400,6 +498,7 @@ class GraphedTrainer:
         ``actuator``: shorthand for parts={"actuator": actuator}."""
         self.agent, self.task, self.keys, self.plant = agent, task, keys, plant
         self.parameters = list(parameters)
+        self.probes = agent.gru.probes() if isinstance(agent.gru, BlockActuator) and agent.gru.rewiring else []
         self.detach_parts = detach_parts
         self.lr = lr
         parts = dict(parts or {})
@@ -444,7 +543,7 @@ class GraphedTrainer:
         out = rollout(self.agent, self.batch, (self.params, self.noise, self.keep), self.keys, self.plant,
                       self.detach_parts, plast)
         loss = out["loss"] + self.weights[0] * out["ear_loss"] + self.weights[1] * out["recall_loss"]
-        loss.backward(inputs=self.parameters)          # only into what this trainer trains
+        loss.backward(inputs=self.parameters + self.probes)   # what this trainer trains, and the rewiring's probes
         for name, qs in self.parts.items():
             for q in qs:
                 if q.grad is not None:
@@ -480,4 +579,6 @@ class GraphedTrainer:
             t.fill_(self.lr * scale)
             self.part_open[name].fill_(1.0 if scale > 0 else 0.0)
         self.graph.replay()
+        if self.probes:
+            self.agent.gru.collect()
         return self.out
