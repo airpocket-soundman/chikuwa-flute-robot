@@ -196,12 +196,16 @@ class DifferentiableMotorFlute:
     rollout; it does not make the motor dynamics stochastic within a rollout.
     """
 
-    def __init__(self, config: PhysicalPlantConfig = PhysicalPlantConfig(), wall_gradient: bool = False):
+    def __init__(self, config: PhysicalPlantConfig = PhysicalPlantConfig(), wall_gradient: bool = False,
+                 deadband_gradient: bool = False):
         """``wall_gradient``: the end stops pass the gradient on as if they were not there (straight-through);
         the motion is unchanged.  Without it a plunger pressed against a stop gets no gradient at all, and a
         learner that once pushes into the home stop never comes off it."""
         self.config = config
         self.wall_gradient = wall_gradient
+        # deadband_gradient: the motor's deadband passes the gradient on as if it were not there (straight-through,
+        # the motion unchanged); at rest a small pwm sits deep in the band, where the soft band's slope is ~0.03
+        self.deadband_gradient = deadband_gradient
 
     def initial_state(self, batch: int, device, dtype=torch.float32) -> PhysicalPlantState:
         z = torch.zeros(batch, device=device, dtype=dtype)
@@ -303,7 +307,8 @@ class DifferentiableMotorFlute:
             excess = pwm.abs() - band
             excess = (torch.nn.functional.softplus(excess / cfg.soft_deadband) * cfg.soft_deadband
                       if cfg.soft_deadband > 0 else torch.relu(excess))
-            pwm = torch.sign(pwm) * excess / (1.0 - band)
+            banded = torch.sign(pwm) * excess / (1.0 - band)
+            pwm = pwm + (banded - pwm).detach() if self.deadband_gradient else banded
         alpha = (cfg.dt / params.torque_tau_s).clamp(max=1.0)
         torque = state.torque + alpha * (params.torque_gain * pwm - state.torque)
         # Smooth Coulomb friction keeps the plant differentiable around zero.

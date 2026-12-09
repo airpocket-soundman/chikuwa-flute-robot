@@ -81,6 +81,11 @@ def main():
     ap.add_argument("--interval", type=int, default=25, help="l2: training steps between the regulator's decisions")
     ap.add_argument("--l2-init", default="", help="l2/l2p: start the L2 part from this network (grown across runs)")
     ap.add_argument("--l2-seed", type=int, default=-1, help="l2/l2p: seed of the L2 part's own choices (default --seed)")
+    ap.add_argument("--hidden", type=int, default=96, help="the actuator's GRU size")
+    ap.add_argument("--value", type=int, default=32, help="the memory's value channels")
+    ap.add_argument("--deadband-gradient", action="store_true", help="straight-through gradient across the motor's deadband")
+    ap.add_argument("--look", type=int, nargs="+", default=[0, 3, 6, 10, 16], help="frames ahead the memory is read")
+    ap.add_argument("--oracle", action="store_true", help="control: the actuator also gets the true target pitch")
     ap.add_argument("--ear-act", default="relu", choices=("relu", "leaky"), help="the ear's activation")
     ap.add_argument("--l2-script", default="",
                     help="l2a: a schedule given by hand instead of the L2 part's choices, JSON "
@@ -100,14 +105,14 @@ def main():
     device = "cuda"
     torch.manual_seed(args.seed)
     task = LabTask()
-    agent = Agent(AgentConfig(ear_act=args.ear_act)).to(device)
+    agent = Agent(AgentConfig(ear_act=args.ear_act, hidden=args.hidden, value=args.value, oracle=args.oracle, look=tuple(args.look))).to(device)
     keys = time_keys(task.steps, agent.cfg.keys, device)
     bank_g = torch.Generator(device).manual_seed(777)
     bank = [synth_batch(task, 64, bank_g, device) for _ in range(4)]
     g = torch.Generator(device).manual_seed(args.seed)
     curve, t0 = [], time.time()
     groups = agent.groups()
-    plant = DifferentiableMotorFlute(plant_config(), wall_gradient=args.wall_gradient)
+    plant = DifferentiableMotorFlute(plant_config(), wall_gradient=args.wall_gradient, deadband_gradient=args.deadband_gradient)
 
     def trainer(parameters, lr, detach_parts=(), actuator=None, parts=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture

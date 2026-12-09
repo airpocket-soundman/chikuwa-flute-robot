@@ -126,6 +126,7 @@ class AgentConfig:
     keys: int = 126
     hidden: int = 96
     look: tuple = (0, 3, 6, 10, 16)
+    oracle: bool = False           # a control only: the actuator is also given the true target pitch at t
     ear_act: str = "relu"          # "leaky": LeakyReLU(.1) in the ear, whose units cannot die at large learning rates
 
 
@@ -141,7 +142,7 @@ class Agent(nn.Module):
         self.value = nn.Sequential(nn.Linear(cfg.code, cfg.value * 2), nn.Tanh(), nn.Linear(cfg.value * 2, cfg.value))
         reads = cfg.value * (len(cfg.look) + 1)
         self.recall_head = nn.Linear(reads, 2)                 # local: target pitch at t (normalised), voiced logit
-        self.gru = nn.GRUCell(reads + 3, cfg.hidden)
+        self.gru = nn.GRUCell(reads + 3 + int(cfg.oracle), cfg.hidden)
         self.out = nn.Linear(cfg.hidden, 2)                    # pwm, valve logit
 
     def groups(self):
@@ -244,6 +245,8 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     played, probs, pwms = [], [], []
     for t in range(T):
         x = torch.cat([reads[:, t], ((heard - FLUTE_MID) / FLUTE_SCALE)[:, None], valid[:, None], pwm[:, None]], 1)
+        if agent.cfg.oracle:
+            x = torch.cat([x, tn[:, t, None]], 1)
         h = agent.gru(x, h)
         o = agent.out(h)
         pwm = torch.tanh(o[:, 0])
