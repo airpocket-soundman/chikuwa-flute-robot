@@ -333,6 +333,7 @@ def main():
     ap.add_argument("--data", default="runs/e2e8/data.pt", help="cache of the ear codes")
     ap.add_argument("--songs", type=int, default=1200)
     ap.add_argument("--seconds", type=float, nargs=2, default=(3.0, 12.0))
+    ap.add_argument("--eval-seconds", type=float, nargs=2, default=(4.0, 12.0), help="the held-out synthetic songs' length")
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--real-share", type=float, default=.4)
     ap.add_argument("--steps", type=int, default=2000)
@@ -371,7 +372,7 @@ def main():
         cfg = model.recall.memory.config
         rng = np.random.default_rng(args.seed)
         train = make(rng, args.songs, tuple(args.seconds), ear, cfg, dev)
-        test = make(np.random.default_rng(args.seed + 50), args.eval_songs, (4.0, 12.0), ear, cfg, dev)
+        test = make(np.random.default_rng(args.seed + 50), args.eval_songs, tuple(args.eval_seconds), ear, cfg, dev)
         real_train, real_test = real_items(args.real, args.real_holdout, ear, cfg, dev, np.random.default_rng(args.seed + 7),
                                            seconds=tuple(args.seconds))
         data = {k: at_tick(v, model.k) for k, v in (("train", train), ("test", test), ("real_train", real_train),

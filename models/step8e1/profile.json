@@ -1,0 +1,29 @@
+{
+  "name": "step8e1",
+  "title": "step8e1: step8r3 の記憶（調・休符を含む）と演奏 NN を、本番のツインの上で一緒に学び直した（E2E、e2e_01）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_step8e1_runtime.npz",
+  "valve_runtime": "valve_t20_ear_01_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_step8e1_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": true,
+  "graph": "onnx/step8_run.onnx",
+  "start_fill": false
+}
