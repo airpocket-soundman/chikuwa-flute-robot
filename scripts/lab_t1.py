@@ -34,13 +34,13 @@ from flute_rl.yamabiko.lab import (Agent, AgentConfig, DifferentiableMotorFlute,
                                    plant_config, synth_batch, time_keys)
 
 
-def evaluate(agent, task, bank, keys, device):
+def evaluate(agent, task, bank, keys, device, plant=None):
     agent.eval()
     sums = {}
     with torch.no_grad():
         for i, b in enumerate(bank):
             g = torch.Generator(device).manual_seed(10_000 + i)
-            out = episode(agent, task, b, g, keys=keys, device=device)
+            out = episode(agent, task, b, g, plant=plant, keys=keys, device=device)
             for k, v in out.items():
                 sums[k] = sums.get(k, 0.0) + float(v) / len(bank)
     agent.train()
@@ -84,6 +84,13 @@ def main():
     ap.add_argument("--hidden", type=int, default=96, help="the actuator's GRU size")
     ap.add_argument("--value", type=int, default=32, help="the memory's value channels")
     ap.add_argument("--deadband-gradient", action="store_true", help="straight-through gradient across the motor's deadband")
+    ap.add_argument("--actuator", default="gru", choices=("gru", "blocks"), help="blocks: uniform blocks with learnt wiring")
+    ap.add_argument("--blocks", type=int, default=16)
+    ap.add_argument("--block-dim", type=int, default=16)
+    ap.add_argument("--lam", type=float, default=0.0, help="blocks: cost of the wiring (times the mean gate)")
+    ap.add_argument("--lam-warm", type=int, default=2000, help="blocks: training steps over which the cost is ramped up")
+    ap.add_argument("--init-agent", default="", help="start from these weights (re-learning after a change)")
+    ap.add_argument("--rig", default="", help="JSON overrides of the yamabiko1 twin (a changed rig), for training and evaluation")
     ap.add_argument("--look", type=int, nargs="+", default=[0, 3, 6, 10, 16], help="frames ahead the memory is read")
     ap.add_argument("--oracle", action="store_true", help="control: the actuator also gets the true target pitch")
     ap.add_argument("--ear-act", default="relu", choices=("relu", "leaky"), help="the ear's activation")
@@ -105,14 +112,21 @@ def main():
     device = "cuda"
     torch.manual_seed(args.seed)
     task = LabTask()
-    agent = Agent(AgentConfig(ear_act=args.ear_act, hidden=args.hidden, value=args.value, oracle=args.oracle, look=tuple(args.look))).to(device)
+    agent = Agent(AgentConfig(ear_act=args.ear_act, hidden=args.hidden, value=args.value, oracle=args.oracle, look=tuple(args.look),
+                              actuator=args.actuator, blocks=args.blocks, block_dim=args.block_dim, lam=args.lam,
+                              lam_warm=args.lam_warm)).to(device)
     keys = time_keys(task.steps, agent.cfg.keys, device)
     bank_g = torch.Generator(device).manual_seed(777)
     bank = [synth_batch(task, 64, bank_g, device) for _ in range(4)]
     g = torch.Generator(device).manual_seed(args.seed)
     curve, t0 = [], time.time()
     groups = agent.groups()
-    plant = DifferentiableMotorFlute(plant_config(), wall_gradient=args.wall_gradient, deadband_gradient=args.deadband_gradient)
+    rig = json.loads(args.rig) if args.rig else {}
+    plant = DifferentiableMotorFlute(plant_config(**rig), wall_gradient=args.wall_gradient,
+                                     deadband_gradient=args.deadband_gradient)
+    eval_plant = DifferentiableMotorFlute(plant_config(**rig))
+    if args.init_agent:
+        agent.load_state_dict(torch.load(args.init_agent))
 
     def trainer(parameters, lr, detach_parts=(), actuator=None, parts=None):
         """A training step on the twin: a CUDA graph replayed (fast), or eager with --eager.  The graph's capture
@@ -150,12 +164,14 @@ def main():
         return step, 3
 
     def log(phase, step, played):
-        e = evaluate(agent, task, bank, keys, device)
+        e = evaluate(agent, task, bank, keys, device, eval_plant)
         e.update(phase=phase, step=step, played=played, seconds=round(time.time() - t0, 1))
         curve.append(e)
         print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in e.items()}), flush=True)
 
     played = 0
+    if args.init_agent:
+        log("start", 0, 0)
     if args.mode in ("staged", "finetune"):
         opt = torch.optim.Adam(groups["ear"], args.lr)
         for s in range(args.ear_steps):
@@ -205,7 +221,8 @@ def main():
         def probe_loss():
             agent.eval()
             with torch.no_grad():
-                out = episode(agent, task, probe, torch.Generator(device).manual_seed(4243), keys=keys, device=device)
+                out = episode(agent, task, probe, torch.Generator(device).manual_seed(4243), plant=eval_plant, keys=keys,
+                              device=device)
             agent.train()
             return float(out["loss"]), float(out["ear_loss"]), float(out["recall_loss"])
 
