@@ -87,6 +87,7 @@ class Recall(nn.Module):
             self.hold[i].bias.data.copy_(torch.tensor(np.asarray(arrays[f"mem.hold.{i}.b"], np.float32)))
         self.low, self.high = float(arrays["mem.low"]), float(arrays["mem.high"])
         self.register_buffer("levels", torch.tensor(KEY_LEVELS, dtype=torch.float32))
+        self.fill_start = True
 
     @staticmethod
     def interp(xq, at, x):
@@ -122,6 +123,8 @@ class Recall(nn.Module):
             s = g[:, t] + (1 - g[:, t]) * s
             hs.append(h / s.clamp_min(1e-6)); ss.append(s)
         held, s = torch.stack(hs, 1), torch.stack(ss, 1)
+        if not self.fill_start:                       # step8r3: the cell's own pitch before the first note
+            return held
         first = (s >= .5).float().argmax(1)
         before = torch.arange(raw.shape[1], device=raw.device)[None] < first[:, None]
         return torch.where(before, held.gather(1, first[:, None]), held)
@@ -168,7 +171,8 @@ def closed_loop(actuator, valve, plant, cents, voice, params, twin, generator, v
         state.position = torch.rand(B, generator=generator, device=device, dtype=dtype) * .8
         for _ in range(HOMING_STEPS):
             state = plant.step(state, -torch.ones(B, device=device, dtype=dtype), params)
-        heard_state = listener.initial_state(B, device, dtype)
+        heard_state = (listener.initial_state(B, device, dtype, generator) if hasattr(listener, "ear")
+                       else listener.initial_state(B, device, dtype))      # the sound's level and timbre drawn by the seed
         estimate, fast = actuator.start(B, device, dtype, twin)
     heard = torch.zeros(B, device=device, dtype=dtype)
     valid = torch.zeros(B, device=device, dtype=torch.bool)
@@ -210,6 +214,7 @@ class Step8E2E:
         memory.load_state_dict(ck["state_dict"])
         self.memory_arrays = arrays
         self.recall = Recall(memory, arrays).to(dev)
+        self.recall.fill_start = not args.no_start_fill
         twin, temp_c, plant_name = load_twin(args.twin, dev)
         self.twin = twin
         extra = {"temp_c": temp_c} if temp_c else {}
@@ -294,8 +299,9 @@ def export_step(model, name, base, out_prefix):
     src, dst = ROOT / "models" / base, ROOT / "models" / name
     dst.mkdir(parents=True, exist_ok=True)
     profile = json.loads((src / "profile.json").read_text(encoding="utf-8"))
-    for key in ("ear_runtime", "valve_runtime", "heads"):
-        shutil.copy(src / profile[key], dst / profile[key])
+    for key in ("ear_runtime", "valve_runtime", "heads", "twin_runtime"):
+        if profile.get(key):
+            shutil.copy(src / profile[key], dst / profile[key])
     arrays = dict(model.memory_arrays)
     arrays.update({k: v for k, v in export(model.recall.memory).items() if k in arrays})
     arrays.update(layers_to(model.recall.keynet, "mem.keynet"))
@@ -307,9 +313,10 @@ def export_step(model, name, base, out_prefix):
     np.savez(dst / act_name, **export_nn(model.actuator, model.twin, 0))
     profile.update(name=name, title=f"{name}: {base} の記憶（調・休符を含む）と演奏 NN を、本番のツインの上で一緒に学び直した（E2E、{out_prefix}）",
                    memory_runtime=mem_name, runtime=act_name)
-    profile.pop("graph", None)
-    profile.update(sound_only=True, top_cut=False)
+    profile.update(sound_only=True, top_cut=False, graph="onnx/step8_run.onnx")
     (dst / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+    import subprocess
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "export_step8_run_onnx.py"), "--step", name], check=True)
     return dst
 
 
@@ -341,6 +348,7 @@ def main():
     ap.add_argument("--export", default=None, help="write models/<name>/ from the best state")
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--soft-voice", action="store_true", help="the actuator reads the memory's voice probability")
+    ap.add_argument("--no-start-fill", action="store_true", help="the hold cell's own pitch before the first note")
     ap.add_argument("--ear-hearing", default=None, metavar="EAR.pt",
                     help="hear the flute through this ear on its rendered sound over the rig's background")
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy")
