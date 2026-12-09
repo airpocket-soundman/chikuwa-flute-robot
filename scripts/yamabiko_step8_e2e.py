@@ -158,12 +158,22 @@ def settled(ref_c, ref_v, run_ticks, back):
     return keep
 
 
-def closed_loop(actuator, valve, plant, cents, voice, params, twin, generator, voice_in=None):
+def cut(s):
+    """The dataclass state ``s`` with its tensors cut from the graph (truncated backpropagation through time)."""
+    for k, v in vars(s).items():
+        if torch.is_tensor(v):
+            setattr(s, k, v.detach())
+    return s
+
+
+def closed_loop(actuator, valve, plant, cents, voice, params, twin, generator, voice_in=None, truncate=0):
     """step8's play on the simulated rigs: homing at full reverse, then the actuator (with gradients) and the valve
     (as it is) every tick, the plant every 10 ms.  Returns the pitch over each tick (B, T).  What comes back is
     what ``listener_for`` hears (with ``--ear-hearing`` the ear on the flute's rendered sound).  ``voice_in``: what
     the actuator reads of the voice (the memory's probability), the valve reads ``voice``.  ``twin`` is only
-    passed for the call's form: the actuator is twin-free, its inputs are the score and what it hears."""
+    passed for the call's form: the actuator is twin-free, its inputs are the score and what it hears.
+    ``truncate``: every that many ticks the plant's and the actuator's state are cut from the graph, so the play
+    loss reaches back at most that far through the rig (the score's path into the actuator is never cut)."""
     B, T = cents.shape; device, dtype = cents.device, cents.dtype
     listener = listener_for(plant.config)
     with torch.no_grad():
@@ -185,6 +195,9 @@ def closed_loop(actuator, valve, plant, cents, voice, params, twin, generator, v
     tick = actuator.config.tick
     out = []
     for t in range(T):
+        if truncate and t and t % truncate == 0:
+            state, estimate = cut(state), cut(estimate)
+            fast, pwm = fast.detach(), pwm.detach()
         pwm, fast = actuator.act(actuator.features(cents, voice if voice_in is None else voice_in, t, heard, valid, pwm,
                                                    estimate, twin, song), fast)
         with torch.no_grad():
@@ -220,7 +233,7 @@ class Step8E2E:
         extra = {"temp_c": temp_c} if temp_c else {}
         if args.ear_hearing:
             extra["motor_masking"] = 0.0                  # the motor's noise is in the sound
-        self.plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, soft_deadband=args.soft_deadband, **extra),
+        self.plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **({} if args.hard_plant else {"soft_deadband": args.soft_deadband}), **extra),
                                               wall_gradient=True)
         self.eval_plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **extra))
         self.actuator = NNTwinPerformer.from_checkpoint(torch.load(args.actuator, map_location=dev, weights_only=False),
@@ -246,7 +259,7 @@ class Step8E2E:
             out += list(self.actuator.parameters())
         return out
 
-    def play(self, items, rigs, generator, plant):
+    def play(self, items, rigs, generator, plant, truncate=0):
         ear, target, voice, mask = make_batch(items, self.dev)
         n = mask.sum(1).long()
         cents, p, raw, vlog = self.recall(ear, mask)
@@ -257,7 +270,8 @@ class Step8E2E:
         ref_c, _ = laid_out(target, n, self.lead, self.tail)
         ref_v, _ = laid_out(voice, n, self.lead, self.tail)
         ref_v = (ref_v > .5) & inside
-        pitch = closed_loop(self.actuator, self.valve, plant, in_c, in_v, rigs, repeat(self.twin, len(items)), generator, in_s)
+        pitch = closed_loop(self.actuator, self.valve, plant, in_c, in_v, rigs, repeat(self.twin, len(items)), generator, in_s,
+                            truncate)
         keep = settled(ref_c, ref_v, self.run, self.back)
         return pitch, ref_c, keep, (cents, vlog, target, voice, mask)
 
@@ -343,6 +357,9 @@ def main():
     ap.add_argument("--soft-deadband", type=float, default=.05)
     ap.add_argument("--spread", type=float, default=.12)
     ap.add_argument("--offset-spread", type=float, default=15.0, help="the flute's offset spread over the rigs (cent)")
+    ap.add_argument("--truncate", type=int, default=0, help="ticks the play loss reaches back through the rig (0: the whole song)")
+    ap.add_argument("--hard-plant", action="store_true", help="train on the plant as it is evaluated (no soft deadband)")
+    ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--eval-songs", type=int, default=64)
     ap.add_argument("--out", required=True)
@@ -400,14 +417,14 @@ def main():
         chosen = [data["train"][i] for i in rng.choice(len(data["train"]), args.batch - k)] + \
                  [data["real_train"][i] for i in rng.choice(len(data["real_train"]), k)]
         rigs = rigs_around(model.twin, args.batch, args.spread, gen)
-        pitch, ref_c, keep, (cents, vlog, target, voice, mask) = model.play(chosen, rigs, gen, model.plant)
+        pitch, ref_c, keep, (cents, vlog, target, voice, mask) = model.play(chosen, rigs, gen, model.plant, args.truncate)
         play_loss = F.smooth_l1_loss(pitch[keep] / 100, ref_c[keep] / 100, beta=.25)
         loss = play_loss + args.memory_weight * memory_loss(cents, vlog, target, voice, mask)
         opt.zero_grad(set_to_none=True); loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
-        if step % 10 == 0 or step == 1:
+        gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0)); opt.step()
+        if step % args.log_every == 0 or step == 1:
             hit = (((pitch - ref_c).abs() <= 25) & keep).sum().item() / max(keep.sum().item(), 1)
-            print(f"step {step:5d} loss {loss.item():.4f} play {play_loss.item():.4f} hit {hit:.3f}  {time.time() - started:.0f}s",
+            print(f"step {step:5d} loss {loss.item():.4f} play {play_loss.item():.4f} hit {hit:.3f} grad {gnorm:.3g}  {time.time() - started:.0f}s",
                   flush=True)
         if step % args.eval_every == 0 or step == args.steps:
             s = evaluate()
