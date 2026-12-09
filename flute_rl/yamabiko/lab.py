@@ -276,34 +276,43 @@ class BlockActuator(nn.Module):
         return [self.in_probe, self.bb_probe]
 
     def begin(self, reads):
-        """Once per play: the wiring and the reads' part of every block's input for all frames."""
+        """Once per play: the wiring folded into whole-layer matrices, and the reads' part of every gate for all
+        frames.  A frame (``step``) is then one matrix product over [h, feedback], one add and PyTorch's fused GRU
+        cell (the layout of its gates is [r | z | n], each N blocks of d), the same arithmetic as N separate cells
+        wired through the gates."""
         if self.rewiring and not self.in_probe.requires_grad:
             self.in_probe.requires_grad_(True); self.bb_probe.requires_grad_(True)
         B, T, _ = reads.shape
+        N, d, G = self.N, self.d, self.G
         g = self.gates()
         a_in = g["in"] * torch.tanh(self.in_w)
         a_bb = g["bb"] * torch.tanh(self.bb_w)
         if self.rewiring and torch.is_grad_enabled():
             a_in = a_in + self.in_probe
             a_bb = a_bb + self.bb_probe
-        src = torch.einsum("btgv,gvd->btgd", reads.reshape(B, T, self.G, self.V), self.stem_reads)
-        self._m_reads = torch.einsum("ng,btgd->btnd", a_in[:, :self.G], src)
-        self._a_fb = a_in[:, self.G][None, :, None]
-        self._a_bb = a_bb * g["use"][None, :]                  # a block's state reaches others only if it is used
+        a_bb = a_bb * g["use"][None, :]                          # a block's state reaches others only if it is used
+        Wi = self.Wi.view(N, 3, d, d)                             # (block, gate, unit, input)
+        Wh = self.Wh.view(N, 3, d, d)
+        src = torch.einsum("btgv,gvd->btgd", reads.reshape(B, T, G, self.V), self.stem_reads)
+        m_reads = torch.einsum("ng,btgl->btnl", a_in[:, :G], src)
+        self._gx = torch.einsum("btnl,nckl->btcnk", m_reads, Wi).reshape(B, T, 3 * N * d).unbind(1)   # per frame: a slice [:, t] would cost a whole-size gradient each
+        a_fb = a_in[:, G]
+        W_fb = torch.einsum("n,nckl,lf->cnkf", a_fb, Wi, self.stem_fb.weight).reshape(3 * N * d, -1)
+        W_x = torch.einsum("nj,nckl->cnkjl", a_bb, Wi).reshape(3 * N * d, N * d)
+        W_h = torch.einsum("nckl,nj->cnkjl", Wh, torch.eye(N, device=Wh.device)).reshape(3 * N * d, N * d)
+        top = torch.cat([W_x, W_fb], 1)
+        bottom = torch.cat([W_h, torch.zeros_like(W_fb)], 1)
+        self._W = torch.cat([top, bottom], 0).t()                # (N d + feedback, 6 N d)
+        self._bi = (self.bi.view(N, 3, d).transpose(0, 1)
+                    + torch.einsum("n,nckl,l->cnk", a_fb, Wi, self.stem_fb.bias)).reshape(-1)
+        self._bh = self.bh.view(N, 3, d).transpose(0, 1).reshape(-1)
         self._out = g["out"] * g["use"]
 
     def step(self, t, fb, h):
-        B = fb.shape[0]
-        N, d = self.N, self.d
-        h = h.view(B, N, d)
-        m = self._m_reads[:, t] + self._a_fb * self.stem_fb(fb)[:, None] + torch.einsum("nj,bjd->bnd", self._a_bb, h)
-        gx = torch.baddbmm(self.bi[:, None], m.transpose(0, 1), self.Wi.transpose(1, 2)).transpose(0, 1)
-        gh = torch.baddbmm(self.bh[:, None], h.transpose(0, 1), self.Wh.transpose(1, 2)).transpose(0, 1)
-        xr, xz, xn = gx.chunk(3, -1)
-        hr, hz, hn = gh.chunk(3, -1)
-        r, z = torch.sigmoid(xr + hr), torch.sigmoid(xz + hz)
-        n = torch.tanh(xn + r * hn)
-        return ((1 - z) * n + z * h).reshape(B, N * d)
+        H = self.N * self.d
+        gates = torch.cat([h, fb], 1) @ self._W
+        return torch.ops.aten._thnn_fused_gru_cell(self._gx[t] + gates[:, :3 * H], gates[:, 3 * H:], h,
+                                          self._bi, self._bh)[0]
 
     def structure_cost(self):
         """lam (ramped) times the mean gate of the connections there; counts the training steps."""
@@ -315,9 +324,13 @@ class BlockActuator(nn.Module):
         return self.lam * (self.trained / self.lam_warm).clamp(max=1.0) * total / count
 
     @torch.no_grad()
-    def rewire(self, opt=None, generator=None, cut_below=.03, grow_on=2.0, grow_max=.1, sprout=.01, grace=3, init=.2):
-        """Cut, grow and sprout connections (see the class); resets Adam's state on the connections that grow.
-        Returns counts."""
+    def rewire(self, opt=None, generator=None, cut_below=.03, grow_on=2.0, grow_max=.1, sprout=.01, grace=3,
+               refill=True):
+        """Cut, grow and sprout connections (see the class).  A new connection starts at strength 0 (gate .5), so it
+        changes nothing until the gradient grows it, and Adam's second moment on it starts at the median of the
+        connections there (zero would make its first steps full size).  ``refill``: as many grow as were cut, the
+        strongest drives first, so the density stays where it started and the rewiring explores instead of thinning
+        the graph.  Returns counts."""
         stats = {}
         for k, valid in (("in", None), ("bb", self.off_diag)):
             M = getattr(self, k + "_mask")
@@ -333,7 +346,11 @@ class BlockActuator(nn.Module):
             ref = (drive * on).sum() / on.sum().clamp_min(1)
             grow = cand & (drive > grow_on * ref) & (ref > 0)
             limit = max(1, int(grow_max * float(on.sum())))       # at most this many grow per check: the strongest
-            if int(grow.sum()) > limit:
+            if refill and int(grow.sum()) < int(cut.sum()):
+                fill = min(int(cut.sum()), int(cand.sum()))
+                top = torch.where(cand, drive, torch.full_like(drive, -1.0)).flatten().topk(fill).indices
+                grow = torch.zeros_like(grow).flatten().index_fill_(0, top, True).view_as(grow)
+            elif int(grow.sum()) > limit:
                 top = torch.where(grow, drive, torch.full_like(drive, -1.0)).flatten().topk(limit).indices
                 grow = torch.zeros_like(grow).flatten().index_fill_(0, top, True).view_as(grow)
             r = torch.rand(M.shape, device=M.device, generator=generator)
@@ -343,15 +360,16 @@ class BlockActuator(nn.Module):
             M.masked_fill_(new, 1.0)
             age.add_(1.0).masked_fill_(new | cut, 0.0)
             weak.masked_fill_(new | cut, 0.0)
-            sign = torch.where(drive > 0, -torch.sign(signed), torch.where(r < sprout / 2, 1.0, -1.0))
-            w.copy_(torch.where(new, sign * math.atanh(init * 2), w))      # gate .5 x strength .4 = .2
+            w.masked_fill_(new, 0.0)
             logit.masked_fill_(new, 0.0)
             if opt is not None:
+                keep = on & ~cut
                 for q in (w, logit):
                     st = opt.state.get(q, {})
-                    for key in ("exp_avg", "exp_avg_sq"):
-                        if key in st:
-                            st[key].masked_fill_(new, 0.0)
+                    if "exp_avg" in st:
+                        st["exp_avg"].masked_fill_(new, 0.0)
+                    if "exp_avg_sq" in st and bool(keep.any()):
+                        st["exp_avg_sq"].masked_fill_(new, st["exp_avg_sq"][keep].median())
             signed.zero_()
             stats[k] = {"there": int(M.sum()), "cut": int(cut.sum()), "grew": int(grow.sum()),
                         "sprouted": int(sprouted.sum())}
@@ -366,10 +384,13 @@ class BlockHead(nn.Module):
         self._cell = [cell]                        # not a submodule: its parameters belong to the cell
         self.lin = nn.Linear(cell.d, 2)
 
-    def forward(self, h):
+    def begin(self):
+        """Once per play (after the cell's): the output gates folded into the head's weights."""
         cell = self._cell[0]
-        hb = h.view(h.shape[0], cell.N, cell.d)
-        return self.lin(torch.einsum("n,bnd->bd", cell._out, hb))
+        self._W = (self.lin.weight.view(2, 1, cell.d) * cell._out[None, :, None]).reshape(2, -1)
+
+    def forward(self, h):
+        return F.linear(h, self._W, self.lin.bias)
 
 
 def draw(task: LabTask, plant, B: int, generator, device="cuda"):
@@ -437,6 +458,8 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     blocks = isinstance(agent.gru, BlockActuator)
     if blocks:
         agent.gru.begin(reads)
+        agent.out.begin()
+    reads_t = reads.unbind(1)       # per frame, once: a slice reads[:, t] would cost a whole-size gradient each
     for t in range(T):
         fb = torch.stack([(heard - FLUTE_MID) / FLUTE_SCALE, valid, pwm], 1)
         if agent.cfg.oracle:
@@ -444,7 +467,7 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
         if blocks:
             h = agent.gru.step(t, fb, h)
         else:
-            h = agent.gru(torch.cat([reads[:, t], fb], 1), h)
+            h = agent.gru(torch.cat([reads_t[t], fb], 1), h)
         o = agent.out(h)
         pwm = torch.tanh(o[:, 0])
         p = torch.sigmoid(o[:, 1])
