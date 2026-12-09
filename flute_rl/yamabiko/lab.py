@@ -128,6 +128,11 @@ class AgentConfig:
     look: tuple = (0, 3, 6, 10, 16)
     oracle: bool = False           # a control only: the actuator is also given the true target pitch at t
     ear_act: str = "relu"          # "leaky": LeakyReLU(.1) in the ear, whose units cannot die at large learning rates
+    actuator: str = "gru"          # "blocks": uniform recurrent blocks with learnt wiring (BlockActuator)
+    blocks: int = 16
+    block_dim: int = 16
+    lam: float = 0.0               # blocks: the cost of the wiring (times the mean gate), reached after lam_warm steps
+    lam_warm: int = 2000
 
 
 class Agent(nn.Module):
@@ -142,8 +147,14 @@ class Agent(nn.Module):
         self.value = nn.Sequential(nn.Linear(cfg.code, cfg.value * 2), nn.Tanh(), nn.Linear(cfg.value * 2, cfg.value))
         reads = cfg.value * (len(cfg.look) + 1)
         self.recall_head = nn.Linear(reads, 2)                 # local: target pitch at t (normalised), voiced logit
-        self.gru = nn.GRUCell(reads + 3 + int(cfg.oracle), cfg.hidden)
-        self.out = nn.Linear(cfg.hidden, 2)                    # pwm, valve logit
+        if cfg.actuator == "blocks":
+            self.gru = BlockActuator(cfg)
+            self.out = BlockHead(self.gru)
+            self.state_size = cfg.blocks * cfg.block_dim
+        else:
+            self.gru = nn.GRUCell(reads + 3 + int(cfg.oracle), cfg.hidden)
+            self.out = nn.Linear(cfg.hidden, 2)                # pwm, valve logit
+            self.state_size = cfg.hidden
 
     def groups(self):
         """The parameters by part, for staged training and per-part regulation."""
@@ -179,6 +190,94 @@ def gate(x, p):
     if not torch.is_tensor(p) and p == 1.0:
         return x
     return p * x + (1.0 - p) * x.detach()
+
+
+GATE_SCALE = 10.0   # gate logit = GATE_SCALE * parameter: with Adam, the wiring moves 10 times faster than the weights
+
+
+class BlockActuator(nn.Module):
+    """The actuator as uniform recurrent blocks with learnt wiring: emergent-structure's BlockNet run in time.
+
+    N blocks, each a small GRU of the same shape (own weights).  The input is split into sources: one per memory
+    read (t + look, and the mean) and one for the feedback (heard pitch, heard-valid, last pwm), each projected to
+    the block width by a stem.  Every connection has a gate sigmoid(logit) (is it there) and a strength tanh(w)
+    (signed, bounded): sources -> blocks (G_in), blocks at t-1 -> blocks (G_bb, no self loops: a block keeps its own
+    state anyway), blocks -> the head (G_out), and whether a block is used at all (u).  The cost of the wiring is
+    lam times the mean gate, ramped up over lam_warm training steps.  The state is (B, N * d), so the play's loop
+    treats it like the GRU's."""
+
+    def __init__(self, cfg: AgentConfig):
+        super().__init__()
+        N, d, V, G = cfg.blocks, cfg.block_dim, cfg.value, len(cfg.look) + 1
+        self.N, self.d, self.V, self.G = N, d, V, G
+        S = G + 1
+        self.stem_reads = nn.Parameter(torch.randn(G, V, d) / math.sqrt(V))
+        self.stem_fb = nn.Linear(3 + int(cfg.oracle), d)
+        self.in_logit = nn.Parameter(torch.zeros(N, S))
+        self.in_w = nn.Parameter(torch.randn(N, S) * .5)
+        self.bb_logit = nn.Parameter(torch.zeros(N, N))
+        self.bb_w = nn.Parameter(torch.randn(N, N) * .5)
+        self.out_logit = nn.Parameter(torch.zeros(N))
+        self.use_logit = nn.Parameter(torch.zeros(N))
+        self.Wi = nn.Parameter(torch.randn(N, 3 * d, d) / math.sqrt(d))
+        self.Wh = nn.Parameter(torch.randn(N, 3 * d, d) / math.sqrt(d))
+        self.bi = nn.Parameter(torch.zeros(N, 3 * d))
+        self.bh = nn.Parameter(torch.zeros(N, 3 * d))
+        self.register_buffer("off_diag", 1 - torch.eye(N))
+        self.register_buffer("lam", torch.tensor(float(cfg.lam)))
+        self.register_buffer("trained", torch.tensor(0.0))
+        self.lam_warm = max(1, cfg.lam_warm)
+        self.mask = None    # analysis: {"in": (N, S), "bb": (N, N), "out": (N,), "use": (N,)} multiplied onto the gates
+
+    def gates(self):
+        g = {"in": torch.sigmoid(GATE_SCALE * self.in_logit),
+             "bb": torch.sigmoid(GATE_SCALE * self.bb_logit) * self.off_diag,
+             "out": torch.sigmoid(GATE_SCALE * self.out_logit),
+             "use": torch.sigmoid(GATE_SCALE * self.use_logit)}
+        if self.mask is not None:
+            g = {k: v * self.mask[k] if k in self.mask else v for k, v in g.items()}
+        return g
+
+    def forward(self, x, h):
+        B = x.shape[0]
+        N, d, G, V = self.N, self.d, self.G, self.V
+        h = h.view(B, N, d)
+        reads = x[:, :G * V].view(B, G, V)
+        src = torch.cat([torch.einsum("bgv,gvd->bgd", reads, self.stem_reads), self.stem_fb(x[:, G * V:])[:, None]], 1)
+        g = self.gates()
+        a_in = g["in"] * torch.tanh(self.in_w)
+        a_bb = g["bb"] * torch.tanh(self.bb_w)
+        m = torch.einsum("ns,bsd->bnd", a_in, src) + torch.einsum("nj,bjd->bnd", a_bb, h * g["use"][None, :, None])
+        gx = torch.einsum("bnd,nkd->bnk", m, self.Wi) + self.bi
+        gh = torch.einsum("bnd,nkd->bnk", h, self.Wh) + self.bh
+        xr, xz, xn = gx.chunk(3, -1)
+        hr, hz, hn = gh.chunk(3, -1)
+        r, z = torch.sigmoid(xr + hr), torch.sigmoid(xz + hz)
+        n = torch.tanh(xn + r * hn)
+        return ((1 - z) * n + z * h).reshape(B, N * d)
+
+    def structure_cost(self):
+        """lam (ramped) times the mean of every gate; counts the training steps (calls with grad enabled)."""
+        g = self.gates()
+        mean = torch.cat([v.reshape(-1) for v in g.values()]).sum() / (sum(v.numel() for v in g.values()) - self.N)
+        if torch.is_grad_enabled():
+            self.trained.add_(1.0)
+        return self.lam * (self.trained / self.lam_warm).clamp(max=1.0) * mean
+
+
+class BlockHead(nn.Module):
+    """pwm and valve from the blocks' states through the output gates."""
+
+    def __init__(self, cell: BlockActuator):
+        super().__init__()
+        self._cell = [cell]                        # not a submodule: its parameters belong to the cell
+        self.lin = nn.Linear(cell.d, 2)
+
+    def forward(self, h):
+        cell = self._cell[0]
+        g = cell.gates()
+        hb = h.view(h.shape[0], cell.N, cell.d)
+        return self.lin(torch.einsum("n,bnd->bd", g["out"] * g["use"], hb))
 
 
 def draw(task: LabTask, plant, B: int, generator, device="cuda"):
@@ -238,7 +337,7 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     hist_c = torch.zeros(B, Q, device=device)
     hist_s = torch.zeros(B, Q, device=device, dtype=torch.bool)
     state = plant.initial_state(B, device)
-    h = torch.zeros(B, agent.cfg.hidden, device=device)
+    h = torch.zeros(B, agent.state_size, device=device)
     pwm = torch.zeros(B, device=device)
     heard = torch.full((B,), cfg.home_cents, device=device)
     valid = torch.zeros(B, device=device)
@@ -267,6 +366,8 @@ def rollout(agent: Agent, batch, rand, keys, plant, detach_parts=(), plasticity=
     # the pitch the plunger is at counts on every voiced frame, open or closed; the valve: open on notes, shut on rests
     loss = (vf * (pitch_cost + (1 - probs)) + (1 - vf) * probs).mean()
     loss = loss + .02 * (pwms[:, 1:] - pwms[:, :-1]).abs().mean()
+    if isinstance(agent.gru, BlockActuator):
+        loss = loss + agent.gru.structure_cost()
     with torch.no_grad():
         sounding_ok = voiced & (probs >= .5) & (played <= cfg.overblow_cents)
         score = (sounding_ok & (err <= 25)).float().sum() / vf.sum().clamp_min(1)
