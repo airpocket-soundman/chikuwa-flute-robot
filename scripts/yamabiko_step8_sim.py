@@ -7,7 +7,8 @@ One episode: 0.5 s idle (room noise) -> the button -> a whistle (synthetic, or c
 recordings with --real) heard through the ear into the memory -> the button -> step8 plays it on a simulated
 rig (its fan spin-up and homing, then the actuator and valve networks reading the memory) -> step8 stops by
 itself.  The simulator gives the pitch while playing (the ear hears the whistle only), as
-scripts/yamabiko_compare_sim.py.
+scripts/yamabiko_compare_sim.py; with ``--hear sound`` it renders the flute's sound instead and step8's ear hears it
+(nothing but sound reaches the networks).
 
 Per episode, against the rule pipeline's score of the same whistle (score_memory.teacher, with the player's
 lead and tail):
@@ -62,13 +63,15 @@ def framed(c, v):
 
 
 def hits(emitted, ref_c, keep):
+    """(within 25 cent, within 25 cent of the key, mean |error| in cent, the same in the key played in)."""
     n = min(len(emitted), len(ref_c))
     e = np.full(len(ref_c), np.nan); e[:n] = emitted[:n]
     k = keep & np.isfinite(e)
     if not k.any():
-        return 0.0, 0.0
+        return 0.0, 0.0, float("nan"), float("nan")
     err = e[k] - ref_c[k]
-    return float(np.mean(np.abs(err) <= 25)), float(np.mean(np.abs(err - np.median(err)) <= 25))
+    return (float(np.mean(np.abs(err) <= 25)), float(np.mean(np.abs(err - np.median(err)) <= 25)),
+            float(np.mean(np.abs(err))), float(np.mean(np.abs(err - np.median(err)))))
 
 
 def whistles(args, rng):
@@ -98,9 +101,48 @@ def whistles(args, rng):
     return out
 
 
-def episode(step8, frames, rig, room_rng, plays=1):
+class FluteSound:
+    """What the microphone hears of the simulated flute (``--hear sound``): the pitch the rig emitted, after the
+    rig's hearing delay, as a waveform (e2e_audio.RawSelfAudio: harmonics, onset envelope, breath noise, and with
+    ``domain`` > 0 echo, hum, filtering, gain and clipping) at the level the rig's microphone gets the flute, over
+    the rig's own background (``bank``: fan, motor and room cut from the rig's eval recordings where the valve was
+    shut, scripts/yamabiko_noise_bank.py).  Step8's ear hears it, so what the actuator gets back comes from sound
+    alone.  Without a bank: broadband noise while the motor runs past the deadband instead."""
+
+    def __init__(self, rig, rng, domain=.5, bank=None, level=None, motor_db=(-40.0, -22.0)):
+        from flute_rl.yamabiko.e2e_audio import RawSelfAudio
+        self.rig, self.rng = rig, rng
+        self.audio = RawSelfAudio(1, rng, domain)
+        self.bank, self.at = bank, int(rng.integers(0, len(bank))) if bank is not None else 0
+        if level is not None:                       # the flute's rms: drawn between the rig's 10th and 90th percentile
+            lo, hi = level
+            rms = float(np.exp(rng.uniform(np.log(lo), np.log(hi))))
+            h = self.audio.harm[0]
+            self.audio.gain[:] = rms / (.25 * np.sqrt((h ** 2).sum() / 2))
+        self.motor = 10 ** (rng.uniform(*motor_db) / 20)
+
+    def frame(self):
+        return self.audio.buf[0].copy()
+
+    def push(self, pwm):
+        cents, sounding = self.rig.emitted[0]
+        self.audio.push(np.array([cents]), np.array([sounding]))
+        if self.bank is not None:
+            if self.at + HOP > len(self.bank):
+                self.at = 0
+            self.audio.buf[0, -HOP:] += self.bank[self.at:self.at + HOP]
+            self.at += HOP
+            return
+        band = self.rig.t["deadband"] if self.rig.c["deadband"] > 0 else 0.0
+        if abs(pwm) > band:
+            noise = self.motor * min(abs(pwm), 1.0) * self.rng.standard_normal(HOP).astype(np.float32)
+            self.audio.buf[0, -HOP:] += noise
+
+
+def episode(step8, frames, rig, room_rng, plays=1, sound=None):
     """Listen to ``frames`` then play on ``rig`` until step8 stops, ``plays`` times (the first by the button, the
-    others by a double press after 0.3 s idle): [(emitted pitch per actuator step, end step)] per play."""
+    others by a double press after 0.3 s idle): [(emitted pitch per actuator step, end step)] per play.
+    ``sound`` (a FluteSound on ``rig``): step8 hears the flute through its ear instead of being given the pitch."""
     s8 = copy.deepcopy(step8)
     s8.reset()
     for _ in range(50):                                        # idle with the room
@@ -119,12 +161,15 @@ def episode(step8, frames, rig, room_rng, plays=1):
         extra = s8.lead * s8.k - LEAD_STEPS    # a longer lead (an actuator that homes itself): scored from the score's
         for k in range(WARM_STEPS + HOMING_STEPS + 60 * 100):
             press = k == 0
-            out = s8.tick(None, button=1 if press and p == 0 else 0, double=1 if press and p else 0, heard=heard)
+            out = s8.tick(None if sound is None else sound.frame(), button=1 if press and p == 0 else 0,
+                          double=1 if press and p else 0, heard=heard if sound is None else None)
             if out["mode"] != "play":
                 end_at = s8_last_t
                 break
             c, sounding, h, valid = rig.step(out["pwm"], out["valve"])
             heard = (h, valid)
+            if sound is not None:
+                sound.push(out["pwm"])
             if "t" in out:                     # the pitch per 10 ms step, as the score (t * k + the call between)
                 cur, sub = out["t"], 0
                 emitted[cur * s8.k - extra] = c
@@ -155,13 +200,26 @@ def main():
     ap.add_argument("--seed", type=int, default=5)
     ap.add_argument("--json", default=None)
     ap.add_argument("--plays", type=int, default=1, help="times the song is played (practice from the second)")
+    ap.add_argument("--hear", choices=("pitch", "sound"), default="pitch",
+                    help="while playing: the simulator gives the pitch heard (pitch), or the flute's sound goes "
+                         "through step8's own ear (sound)")
+    ap.add_argument("--twin", default=None, help="the rigs' twin (a twin runtime .npz, e.g. runs/real/twin_y1f80_04_runtime.npz); "
+                                                 "default: the profile's twin_runtime, else the one stored with its actuator")
+    ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy",
+                    help="--hear sound: the rig's background (and the flute's level in its .json); empty for none")
+    ap.add_argument("--domain", type=float, default=.5, help="--hear sound: strength of the microphone's nuisances")
     args = ap.parse_args()
     profiles = load_profiles()
     p8, base = profiles[args.step], profiles[args.baseline]
     step8 = Step8.from_profile(p8)
-    constants, twin = rig_arrays(p8["twin_runtime_path"] if "twin_runtime_path" in p8 else p8["runtime_path"])
+    constants, twin = rig_arrays(args.twin or (p8["twin_runtime_path"] if "twin_runtime_path" in p8 else p8["runtime_path"]))
     rng = np.random.default_rng(args.seed)
     cfg = MemoryConfig(low=p8.get("low_cents", -10.0), high=p8.get("high_cents", 1200.0))
+    bank = level = None
+    if args.hear == "sound" and args.noise_bank:
+        bank = np.load(args.noise_bank)
+        info = json.loads(pathlib.Path(args.noise_bank).with_suffix(".json").read_text())
+        level = tuple(info["rms_open_p10_p90"])
     rows = []
     for name, x, cents in whistles(args, rng):
         frames = frames_of(x)
@@ -180,7 +238,8 @@ def main():
         arr_c, arr_v = framed(rec[:, 0], rec[:, 1] >= .5)
         seed = 900 + len(rows)
         for r, rig in enumerate(rigs_around(constants, twin, args.rigs, seed=seed)):
-            runs = episode(step8, frames, rig, np.random.default_rng(r), args.plays)
+            sound = FluteSound(rig, np.random.default_rng(seed * 100 + r), args.domain, bank, level)                 if args.hear == "sound" else None
+            runs = episode(step8, frames, rig, np.random.default_rng(r), args.plays, sound)
             outs = {}
             for label, (c, v) in (("rule", (ref_c, ref_v)), ("memory_array", (arr_c, arr_v))):
                 runtime = runtime_for(dict(np.load(base["runtime_path"])))
@@ -192,14 +251,17 @@ def main():
             for k, (em, end_at) in enumerate(runs):
                 h8 = hits(em, ref_c, keep)
                 rows.append({"song": name, "rig": r, "play": k + 1, "step8_hit": h8[0], "step8_in_key": h8[1],
+                             "step8_mae": h8[2], "step8_mae_in_key": h8[3],
                              "rule_hit": outs["rule"][k][0], "rule_in_key": outs["rule"][k][1],
+                             "rule_mae": outs["rule"][k][2], "rule_mae_in_key": outs["rule"][k][3],
                              "array_hit": outs["memory_array"][k][0], "array_in_key": outs["memory_array"][k][1],
                              "end_s": None if end_at is None else (end_at - should_end) / 100})
         last = rows[-1]
         print(f"{name}: step8 {last['step8_hit']:.2f}/{last['step8_in_key']:.2f}  rule {last['rule_hit']:.2f}/"
               f"{last['rule_in_key']:.2f}  array {last['array_hit']:.2f}/{last['array_in_key']:.2f}  end {last['end_s']}",
               flush=True)
-    keys = ["step8_hit", "step8_in_key", "array_hit", "array_in_key", "rule_hit", "rule_in_key"]
+    keys = ["step8_hit", "step8_in_key", "step8_mae", "step8_mae_in_key", "array_hit", "array_in_key",
+            "rule_hit", "rule_in_key", "rule_mae", "rule_mae_in_key"]
     ends = np.array([r["end_s"] for r in rows if r["end_s"] is not None])
     summary = {k: float(np.mean([r[k] for r in rows])) for k in keys}
     if args.plays > 1:
