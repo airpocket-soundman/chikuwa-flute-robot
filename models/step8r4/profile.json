@@ -1,0 +1,31 @@
+{
+  "name": "step8r4",
+  "title": "step8r4: step8r3 から部品の間の決定論的な処理を外した（耳の「聞こえた」と記憶の「鳴る」を確率のまま演奏 NN・弁 NN へ、調は NN だけ）",
+  "ear": "nn",
+  "ear_runtime": "ear_08_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_f80_t20_ear_03h_runtime.npz",
+  "valve_runtime": "valve_t20_ear_02h_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_t20_02kf_runtime.npz",
+  "heads": "heads_t20.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": true,
+  "start_fill": false,
+  "soft_hearing": true,
+  "soft_valve": true,
+  "graph": "onnx/step8_run.onnx"
+}

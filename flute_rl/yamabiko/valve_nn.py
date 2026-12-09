@@ -42,9 +42,10 @@ class ValveNN(nn.Module):
         n = self.normalize
         ids = [min(t + k, cents.shape[1] - 1) for k in looks(WINDOW, self.config.tick)]
         dtype = cents.dtype
-        heard_n = torch.where(valid, n(heard), torch.zeros_like(heard))
-        gap = torch.where(valid, n(cents[:, t]) - heard_n, torch.zeros_like(heard))
-        now = [heard_n, valid.to(dtype), gap, pwm]
+        v = valid.to(dtype)                       # 0/1, or the ear's voicing probability (soft hearing)
+        heard_n = n(heard) * v
+        gap = (n(cents[:, t]) - heard_n) * v
+        now = [heard_n, v, gap, pwm]
         if not self.config.twin_free:
             now += [estimate.position, estimate.velocity]
         return torch.cat([n(cents[:, ids]), voice[:, ids].to(dtype), torch.stack(now + [prev_open], 1)], 1)
@@ -107,7 +108,8 @@ def play_with_valve(actuator, valve, plant, cents, voice, parameters, twin, gene
                 heard, valid, heard_state = listener.step(emitted, sounding, parameters, heard_state, generator)
                 if plant.config.motor_masking > 0:
                     lost = torch.rand(valid.shape, generator=generator, device=device) < plant.config.motor_masking
-                    valid = valid & ~((pwm.abs() > band) & lost)
+                    valid = valid & ~((pwm.abs() > band) & lost) if valid.dtype == torch.bool else \
+                        valid * (~((pwm.abs() > band) & lost)).to(valid.dtype)
             emit_sum = emit_sum + emitted; sound_sum = sound_sum + sounding.to(dtype)
         if tick > 1:                                   # the tick's mean pitch, sounding for most of it
             air, emitted, sounding = air_sum / tick, emit_sum / tick, sound_sum / tick >= .5

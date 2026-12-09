@@ -141,12 +141,21 @@ def main():
                          "(flute_rl/yamabiko/ear_hearing.py) instead of the pitch with a noise model; the motor's "
                          "masking is then left to the sound")
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy", help="--ear-hearing: the rig's background")
+    ap.add_argument("--soft-hearing", action="store_true",
+                    help="--ear-hearing: the networks read the ear's voicing probability, not >= .5 (step8r4)")
+    ap.add_argument("--recall-songs", default=None,
+                    help="songs as the memory recalls them (scripts/yamabiko_recall_songs.py, made with --runtime), "
+                         "mixed into the training songs at --recall-share")
+    ap.add_argument("--recall-share", type=float, default=.5)
+    ap.add_argument("--soft-voice", action="store_true",
+                    help="with --recall-songs: the valve (and the actuator) read the memory's voice probability; "
+                         "the targets keep voice >= .5 (step8r4)")
     args = ap.parse_args(); device = args.device
     hearing = {}
     if args.ear_hearing:
         from flute_rl.yamabiko import physical_plant as _pp
         from flute_rl.yamabiko.ear_hearing import ear_listener_factory
-        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device)
+        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device, soft=args.soft_hearing)
         hearing = {"motor_masking": 0.0}
     torch.manual_seed(args.seed); rng = np.random.default_rng(args.seed)
     twin, temp_c, plant_name = load_twin(args.twin, device)
@@ -167,18 +176,44 @@ def main():
     generator = torch.Generator(device).manual_seed(args.seed)
     eval_rigs = rigs_around(twin, 48, args.spread, torch.Generator(device).manual_seed(7777))
     eval_twin = repeat(twin, 48)
+    recall = None
+    if args.recall_songs:
+        r = np.load(args.recall_songs)
+        if int(r["tick"]) != TICK:
+            raise SystemExit(f"{args.recall_songs} is in steps of {int(r['tick'])}, the network's of {TICK}")
+        recall = (r["cents"], r["prob"] if (args.soft_voice and "prob" in r) else r["voice"].astype(np.float32))
+
+    def with_recall(rng, cents, voice, share):
+        """``share`` of the songs replaced by recalled ones; voice as the networks read it (float with
+        --soft-voice: the memory's probability, 0/1 on the rule's songs) and as the targets use it (>= .5)."""
+        voice = voice.float() if args.soft_voice else voice
+        k = int(round(len(cents) * share)) if recall is not None else 0
+        if k:
+            rows = rng.choice(len(recall[0]), k)
+            T = cents.shape[1]
+            take = lambda a: torch.tensor(np.stack([np.resize(x, T) for x in a[rows]]), device=device)  # noqa: E731
+            rv = take(recall[1]).float()
+            cents = torch.cat([cents[:len(cents) - k], take(recall[0]).to(cents.dtype)])
+            voice = torch.cat([voice[:len(voice) - k], rv if args.soft_voice else rv >= .5])
+        mask = voice >= .5 if voice.is_floating_point() else voice
+        return cents, voice, mask
+
     eval_cents, eval_voice = at_tick(*songs(np.random.default_rng(900), 48, 500, device, plant.config))
+    eval_sets = [("", *with_recall(np.random.default_rng(902), eval_cents, eval_voice, 0.0))]
     whistle_cents, whistle_voice = whistle_songs(np.random.default_rng(901), 48, 500, device)
+    eval_sets.append(("whistle_", *with_recall(np.random.default_rng(903), whistle_cents, whistle_voice, 0.0)))
+    if recall is not None:                              # the songs as step8 recalls them
+        eval_sets.append(("recall_", *with_recall(np.random.default_rng(904), eval_cents, eval_voice, 1.0)))
     batch_twin = repeat(twin, args.batch)
 
     def evaluate(model):
         """Scores on the usual songs, and (as whistle_*) on whistle-copy scores."""
         out = {}
-        for prefix, c, v in (("", eval_cents, eval_voice), ("whistle_", whistle_cents, whistle_voice)):
+        for prefix, c, v, m in eval_sets:
             with torch.no_grad():
                 emitted, air, sounding, cmd = play_with_valve(actuator, model, plant, c, v, eval_rigs, eval_twin,
                                                               torch.Generator(device).manual_seed(0))
-            out.update({prefix + k: x for k, x in scores(emitted, sounding, c, v).items()})
+            out.update({prefix + k: x for k, x in scores(emitted, sounding, c, m).items()})
         return out
 
     rule = evaluate(RuleValve(plant.config.normalize, TICK).to(device))
@@ -193,7 +228,8 @@ def main():
             k = int(round(args.batch * args.whistle_songs))
             wc, wv = whistle_songs(rng, k, args.song_steps, device)
             cents, voice = torch.cat([cents[:args.batch - k], wc]), torch.cat([voice[:args.batch - k], wv])
-        emitted, air, sounding, cmd = play_with_valve(actuator, valve, plant, cents, voice, rigs, batch_twin, generator)
+        cents, vin, voice = with_recall(rng, cents, voice, args.recall_share)
+        emitted, air, sounding, cmd = play_with_valve(actuator, valve, plant, cents, vin, rigs, batch_twin, generator)
         if args.target == "travel":
             want = travel_target(plant, batch_twin, cents, voice, cap=args.cap, min_leap=args.min_leap).to(air.dtype)
         elif args.target == "score":                   # tongue exactly as the score: open on its notes

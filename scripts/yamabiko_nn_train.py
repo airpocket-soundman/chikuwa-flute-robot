@@ -235,12 +235,14 @@ def main():
                          "(flute_rl/yamabiko/ear_hearing.py) instead of the pitch with a noise model; the motor's "
                          "masking is then left to the sound")
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy", help="--ear-hearing: the rig's background")
+    ap.add_argument("--soft-hearing", action="store_true",
+                    help="--ear-hearing: the network reads the ear's voicing probability, not >= .5 (step8r4)")
     args = ap.parse_args(); device = args.device
     hearing = {}
     if args.ear_hearing:
         from flute_rl.yamabiko import physical_plant as _pp
         from flute_rl.yamabiko.ear_hearing import ear_listener_factory
-        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device)
+        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device, soft=args.soft_hearing)
         hearing = {"motor_masking": 0.0}
     if args.no_dump:
         args.dump_steps = []

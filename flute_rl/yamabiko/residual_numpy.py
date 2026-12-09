@@ -341,13 +341,13 @@ class NNRuntime(Runtime):
     def command(self, t):
         steps = len(self.cents)
         ids = [min(t + k, steps - 1) for k in self.window]
-        heard_n = (self.heard - self.center) / self.scale if self.valid else 0.0
-        gap = ((self.cents[t] - self.center) / self.scale - heard_n) if self.valid else 0.0
+        heard_n = (self.heard - self.center) / self.scale * self.valid
+        gap = ((self.cents[t] - self.center) / self.scale - heard_n) * self.valid
         now = [heard_n, float(self.valid), gap, self.pwm] + ([] if self.nn_twin_free else [self.position, self.velocity])
         x = np.concatenate([(self.cents[ids] - self.center) / self.scale, self.voice[ids].astype(np.float64),
                             now + [float(self.voice[t])]]
                            + ([[self.position_for(self.cents[t]),
-                                self.position_for(self.heard) if self.valid else 0.0]] if self.nn_positions else [])
+                                self.position_for(self.heard) * self.valid if self.valid else 0.0]] if self.nn_positions else [])
                            + ([self.song[[min(t + k, steps - 1) for k in self.song_look]].reshape(-1)] if self.nn_slot else [])
                            + (self._prev_features(t) if self.nn_prev else [])
                            + ([[self.current]] if self.nn_current else [])
@@ -375,7 +375,7 @@ class NNRuntime(Runtime):
 
     def _write_rig(self):
         t = self._t; then = max(0, t - 2)
-        heard_n = (self.heard - self.center) / self.scale if self.valid else 0.0
+        heard_n = (self.heard - self.center) / self.scale * self.valid
         position = 0.0 if self.nn_twin_free else self.position
         feats = np.array([heard_n, float(self.valid), (self.cents[then] - self.center) / self.scale,
                           float(self.voice[then]), position, self.pwm], np.float32)
@@ -394,13 +394,15 @@ class NNRuntime(Runtime):
 
     def observe(self, heard, valid, current=None):
         """``current``: the motor current as a fraction of the full-PWM running current (the rig: isense_mv
-        / CURRENT_FULL_MV), 0 when an end switch has cut it."""
-        self.heard, self.valid = (float(heard) if valid else 0.0), bool(valid)
+        / CURRENT_FULL_MV), 0 when an end switch has cut it.  ``valid``: heard or not, or the ear's voicing
+        probability (soft hearing, step8r4): every use of the heard pitch is weighted by it."""
+        v = float(valid)
+        self.heard, self.valid = (float(heard) if v > 0 else 0.0), v
         if self.nn_rig:
             self._write_rig()
         if self.nn_prev and self._t < len(self.rec["err"]):   # this play's record, for the next play (step8 may
             t = self._t                                          # play on past the song's end: not recorded)
-            self.rec["err"][t] = ((self.heard - self.cents[t]) / self.scale) if self.valid else 0.0
+            self.rec["err"][t] = ((self.heard - self.cents[t]) / self.scale) * self.valid
             self.rec["valid"][t] = float(self.valid)
             self.rec["pwm"][t] = self.pwm
             if self.record_f is not None:
@@ -409,7 +411,7 @@ class NNRuntime(Runtime):
             self.current = float(current)
         if self.nn_slot:
             t = self._t; then = max(0, t - 2)
-            heard_n = (self.heard - self.center) / self.scale if self.valid else 0.0
+            heard_n = (self.heard - self.center) / self.scale * self.valid
             feats = np.array([heard_n, float(self.valid), (self.cents[then] - self.center) / self.scale,
                               float(self.voice[then]), self.position, self.pwm], np.float32)
             x = np.concatenate([feats, self.fast])
@@ -483,8 +485,8 @@ class WithValve:
         a = self.act
         steps = len(self.cents)
         ids = [min(t + k, steps - 1) for k in self.window]
-        heard_n = (self.heard - a.center) / a.scale if self.valid else 0.0
-        gap = ((self.cents[t] - a.center) / a.scale - heard_n) if self.valid else 0.0
+        heard_n = (self.heard - a.center) / a.scale * self.valid
+        gap = ((self.cents[t] - a.center) / a.scale - heard_n) * self.valid
         x = np.concatenate([(self.cents[ids] - a.center) / a.scale, self.voice[ids].astype(np.float64),
                             [heard_n, float(self.valid), gap, pwm]
                             + ([] if self.twin_free else [position, velocity]) + [self.open]]).astype(np.float32)
@@ -499,5 +501,6 @@ class WithValve:
         return pwm, self.open >= .5
 
     def observe(self, heard, valid, *rest):
-        self.heard, self.valid = (float(heard) if valid else 0.0), bool(valid)
+        v = float(valid)                               # heard or not, or the ear's voicing probability
+        self.heard, self.valid = (float(heard) if v > 0 else 0.0), v
         self.act.observe(heard, valid, *rest)

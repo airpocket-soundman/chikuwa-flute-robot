@@ -163,15 +163,16 @@ class NNTwinPerformer(nn.Module):
         steps = cents.shape[1]
         ids = [min(t + k, steps - 1) for k in self.config.window]
         dtype = cents.dtype
-        heard_n = torch.where(valid, normalize(heard), torch.zeros_like(heard))
-        gap = torch.where(valid, normalize(cents[:, t]) - heard_n, torch.zeros_like(heard))
-        now = [heard_n, valid.to(dtype), gap, prev_pwm]
+        v = valid.to(dtype)                       # 0/1, or the ear's voicing probability (soft hearing)
+        heard_n = normalize(heard) * v
+        gap = (normalize(cents[:, t]) - heard_n) * v
+        now = [heard_n, v, gap, prev_pwm]
         if not self.config.twin_free:
             now += [estimate.position, estimate.velocity]
         parts = [normalize(cents[:, ids]), voice[:, ids].to(dtype), torch.stack(now + [voice[:, t].to(dtype)], 1)]
         if self.config.positions and not self.config.twin_free:
             aim = self.plant.position_for_cents(cents[:, t], twin)
-            at = torch.where(valid, self.plant.position_for_cents(heard, twin), torch.zeros_like(heard))
+            at = self.plant.position_for_cents(heard, twin) * valid.to(dtype)
             parts.append(torch.stack([aim, at], 1))
         if self.config.song_slot:
             parts.append(torch.cat([song[min(t + k, steps - 1)] for k in self.config.song_lookahead], 1))
@@ -199,7 +200,7 @@ class NNTwinPerformer(nn.Module):
         normalize = self.plant.config.normalize
         then = max(0, t - 2); dtype = cents.dtype
         position = torch.zeros_like(heard) if self.config.twin_free else estimate.position
-        feats = torch.stack([torch.where(valid, normalize(heard), torch.zeros_like(heard)), valid.to(dtype),
+        feats = torch.stack([normalize(heard) * valid.to(dtype), valid.to(dtype),
                              normalize(cents[:, then]), voice[:, then].to(dtype), position, pwm], 1)
         return self.rigmem(feats, fast, rig, valid.to(dtype))
 
@@ -223,7 +224,7 @@ class NNTwinPerformer(nn.Module):
         """Remember what happened two steps ago (the heard pitch has caught up by now)."""
         normalize = self.plant.config.normalize
         then = max(0, t - 2); dtype = cents.dtype
-        feats = torch.stack([torch.where(valid, normalize(heard), torch.zeros_like(heard)), valid.to(dtype),
+        feats = torch.stack([normalize(heard) * valid.to(dtype), valid.to(dtype),
                              normalize(cents[:, then]), voice[:, then].to(dtype), estimate.position, pwm], 1)
         song[then] = self.writer(feats, fast, song[then], torch.ones_like(heard))
 
@@ -305,7 +306,8 @@ class NNTwinPerformer(nn.Module):
                 heard, valid, heard_state = listener.step(emitted, sounding, parameters, heard_state, generator)
                 if plant.config.motor_masking > 0:
                     lost = torch.rand(valid.shape, generator=generator, device=device) < plant.config.motor_masking
-                    valid = valid & ~((pwm.abs() > band) & lost)
+                    valid = valid & ~((pwm.abs() > band) & lost) if valid.dtype == torch.bool else \
+                        valid * (~((pwm.abs() > band) & lost)).to(valid.dtype)
             if cfg.valve:
                 valve_soft.append(opened_sum / cfg.tick)
             emitted = emitted_sum / cfg.tick if cfg.tick > 1 else emitted   # the pitch over the tick
@@ -315,7 +317,7 @@ class NNTwinPerformer(nn.Module):
                 rig = self.write_rig(rig, cents, heard_voice, t, heard, valid, estimate, pwm, fast)
             if cfg.prev_play:
                 normalize = plant.config.normalize
-                rec_err.append(torch.where(valid, normalize(heard) - normalize(cents[:, t]), torch.zeros_like(heard)))
+                rec_err.append((normalize(heard) - normalize(cents[:, t])) * valid.to(dtype))
                 rec_valid.append(valid.to(dtype))
             played.append(emitted); pwms.append(pwm)
             if trace is not None:

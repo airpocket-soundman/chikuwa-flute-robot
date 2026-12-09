@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--twin-runtime", default="runs/real/twin_y1f80_04_runtime.npz",
                     help="the simulator's rigs' twin, copied beside (the networks never read it)")
     ap.add_argument("--soft-voice", action="store_true")
+    ap.add_argument("--soft-hearing", action="store_true", help="the networks read the ear's voicing probability (step8r4)")
+    ap.add_argument("--soft-valve", action="store_true", help="the valve reads the memory's voice probability (step8r4)")
     ap.add_argument("--title", default=None)
     ap.add_argument("--no-graph", action="store_true")
     args = ap.parse_args()
@@ -74,7 +76,10 @@ def main():
     shutil.copy(args.twin_runtime, dst / pathlib.Path(args.twin_runtime).name)
     prof.update(name=args.name, title=args.title or f"{args.name}: {args.base} with parts replaced",
                 twin_runtime=pathlib.Path(args.twin_runtime).name, sound_only=True, top_cut=False,
-                soft_voice=bool(args.soft_voice))
+                soft_voice=bool(args.soft_voice) or bool(prof.get("soft_voice")))
+    for key, on in (("soft_hearing", args.soft_hearing), ("soft_valve", args.soft_valve)):
+        if on:
+            prof[key] = True
     prof.pop("graph", None)
     if not args.no_graph:
         prof["graph"] = "onnx/step8_run.onnx"

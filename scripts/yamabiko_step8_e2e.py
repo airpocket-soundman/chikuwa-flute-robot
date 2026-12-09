@@ -39,7 +39,7 @@ from flute_rl.yamabiko.nn_performer import NNTwinPerformer  # noqa: E402
 from flute_rl.yamabiko import physical_plant as pp  # noqa: E402
 from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig, listener_for  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import export_nn  # noqa: E402
-from flute_rl.yamabiko.score_memory import KEY_LEVELS, MemoryConfig, export, torch_model  # noqa: E402
+from flute_rl.yamabiko.score_memory import KEY_LEVELS, KEY_MED_SCALE, MemoryConfig, export, torch_model  # noqa: E402
 from flute_rl.yamabiko.step8 import HOMING_STEPS, LEAD_STEPS, TAIL_STEPS  # noqa: E402
 from flute_rl.yamabiko.valve_nn import ValveNN  # noqa: E402
 from yamabiko_memory_train import at_tick, batch as make_batch, load_ear, make, real_items  # noqa: E402
@@ -86,6 +86,7 @@ class Recall(nn.Module):
             self.hold[i].weight.data.copy_(torch.tensor(np.asarray(arrays[f"mem.hold.{i}.w"], np.float32)))
             self.hold[i].bias.data.copy_(torch.tensor(np.asarray(arrays[f"mem.hold.{i}.b"], np.float32)))
         self.low, self.high = float(arrays["mem.low"]), float(arrays["mem.high"])
+        self.key_full = "mem.keynet_full" in arrays       # the whole key from the network, no rule's guess
         self.register_buffer("levels", torch.tensor(KEY_LEVELS, dtype=torch.float32))
         self.fill_start = True
 
@@ -108,8 +109,11 @@ class Recall(nn.Module):
         at = (cw - ww / 2) / cw[-1]
         q = self.interp(self.levels, at, x)
         med = self.interp(self.levels.new_tensor([.5]), at, x)[0]
-        guess = (self.low + self.high) / 2 - med
         f = torch.cat([(q - med) / 100.0, torch.log(mass)[None] / 5.0])
+        if self.key_full:
+            f = torch.cat([f, ((med - (self.low + self.high) / 2) / KEY_MED_SCALE)[None]])
+            return 100.0 * self.keynet(f)[0]
+        guess = (self.low + self.high) / 2 - med
         return guess + 100.0 * self.keynet(f)[0]
 
     def held(self, raw, p):

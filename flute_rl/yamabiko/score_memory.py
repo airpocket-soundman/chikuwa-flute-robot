@@ -172,11 +172,16 @@ def hold_pitch(a, raw, voice, fill_start: bool = True):
 KEY_LEVELS = (.01, .02, .03, .05, .075, .1, .15, .2, .25, .3, .4, .5, .6, .7, .75, .8, .85, .9, .925, .95, .97, .98, .99)
 
 
-def key_features(raw, voice, config):
+KEY_MED_SCALE = 500.0     # a key network giving the whole key (mem.keynet_full) reads the median as (med - mid) / this
+
+
+def key_features(raw, voice, config, full=False):
     """The key network's input (scripts/yamabiko_key_net_train.py): the recalled whistle pitch's quantiles at
     KEY_LEVELS weighted by voice probability ** 4 (rests count next to nothing), relative to their median, in
     100 cent, and the log of the voiced weight; and the median's guess of the key (the middle of the flute's
-    range minus the median), which the network's answer is added to.  (None, 0.0) when almost nothing sounded."""
+    range minus the median), which the network's answer is added to.  (None, 0.0) when almost nothing sounded.
+    ``full``: the network gives the whole key, with no guess added (mem.keynet_full): its input also has the
+    median itself, as (median - the middle of the flute's range) / KEY_MED_SCALE (a normalisation, not a rule)."""
     raw, w = np.asarray(raw, np.float64), np.asarray(voice, np.float64) ** 4
     if w.sum() < 2:
         return None, 0.0
@@ -186,6 +191,9 @@ def key_features(raw, voice, config):
     q = np.interp(KEY_LEVELS, at, x)
     med = float(np.interp(.5, at, x))
     guess = (config.low + config.high) / 2 - med
+    if full:
+        mid = (config.low + config.high) / 2
+        return np.r_[(q - med) / 100.0, np.log(w.sum()) / 5.0, (med - mid) / KEY_MED_SCALE].astype(np.float32), guess
     return np.r_[(q - med) / 100.0, np.log(w.sum()) / 5.0].astype(np.float32), guess
 
 
@@ -510,6 +518,9 @@ class MemoryRuntime:
         """key2's key from the whole song's whistle pitch and voice (the instants listened to); kept for the song."""
         if self.keyset:
             shift = keyset_key(self.a, raw, voice)
+        elif self.keynet and "mem.keynet_full" in self.a:      # the whole key from the network, no rule's guess
+            f, _ = key_features(raw, voice, MemoryConfig(low=self.low, high=self.high), full=True)
+            shift = 0.0 if f is None else 100.0 * float(self._mlp("keynet", f)[0])
         elif self.keynet:
             f, guess = key_features(raw, voice, MemoryConfig(low=self.low, high=self.high))
             if f is None:

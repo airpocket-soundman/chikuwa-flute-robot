@@ -86,7 +86,7 @@ class Graph(G):
         return self.n("Where", [cond, a, b], name, f"switch/{name}")
 
 
-def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=True):
+def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=True, soft_hearing=False, soft_valve=False):
     load = lambda p: {k: np.asarray(v) for k, v in np.load(p).items()}  # noqa: E731
     ear, mem = load(profile["ear_runtime_path"]), load(profile["memory_runtime_path"])
     act, valve, heads = load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"])
@@ -295,6 +295,8 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     saved = g.begin()
     first_home = flat(g.n("Equal", [tau0, c("home/warm", [[float(WARM)]])], "first_home2", "home/first2"), "first_home")
     # the key: the key network on the voice-weighted quantiles of the recalled pitch (score_memory.key_features)
+    from flute_rl.yamabiko.score_memory import KEY_MED_SCALE
+    key_full = "mem.keynet_full" in mem
     saved_k = g.begin()
     nmask = g.n("Less", [c("key/pos", np.arange(NB, dtype=np.float32)[None]), "n_next"], "key_in", "key/inside")              # (1, NB)
     raw_m = g.where(nmask, S["RAW"], c("key/big", [[1e9]]), "key_raw_m")
@@ -332,10 +334,17 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     feats = g.n("Concat", [g.n("Div", [g.n("Sub", [sl(qrow, 0, L - 1, 1, "key/qs"), med], "key_qm", "key/q_minus_med"), c("key/hundred", 100.0)],
                                    "key_qn", "key/q_norm"),
                            g.n("Div", [g.n("Log", [g.n("Max", [total, c("key/eps3", [[1e-12]])], "key_tf", "key/total_f")], "key_lt", "key/log_total"),
-                                       c("key/five", 5.0)], "key_mass", "key/mass")], "key_x", "key/features", axis=1)
+                                       c("key/five", 5.0)], "key_mass", "key/mass")]
+                          + ([g.n("Div", [g.n("Sub", [med, c("key/mid_f", (low + high) / 2)], "key_mm", "key/med_minus_mid"),
+                                          c("key/med_scale", KEY_MED_SCALE)], "key_medn", "key/med_norm")] if key_full else []),
+                          "key_x", "key/features", axis=1)
     g.part(mlp_graph([("x", layers_of(mem, "mem.keynet"), "y", None)], "keynet", ""), "key/net/", {"x": feats})
-    key_new = g.n("Add", [g.n("Sub", [c("key/mid", (low + high) / 2), med], "key_guess", "key/guess"),
-                          g.n("Mul", ["key/net/y", c("key/scale100", 100.0)], "key_net100", "key/net_100")], "key_new", "key/key")
+    key_net100 = g.n("Mul", ["key/net/y", c("key/scale100", 100.0)], "key_net100", "key/net_100")
+    if key_full:            # the whole key from the network (mem.keynet_full), no rule's guess added
+        key_new = g.ident(key_net100, "key_new")
+    else:
+        key_new = g.n("Add", [g.n("Sub", [c("key/mid", (low + high) / 2), med], "key_guess", "key/guess"), key_net100],
+                      "key_new", "key/key")
     mid = g.n("Cast", [g.n("Floor", [g.n("Div", ["n_next", c("key/two", 2.0)], "key_n2", "key/n_half")], "key_mid", "key/mid_instant")],
               "key_mid_i", "key/mid_int", to=I64)
     mref = g.n("Max", [g.n("GatherElements", [S["MAS"], mid], "key_mass_mid", "key/mass_mid", axis=1), c("key/m_eps", [[1e-6]])],
@@ -424,12 +433,17 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
                              "act_hok2", "act/hok2"),
                        g.n("LessOrEqual", [h_c, g.n("Add", [shift, c("act/top", [[high + max_above]])], "act_top", "act/top_plus_shift")], "act_le", "act/le")],
                  "act_hok", "act/heard_ok")
-    valid = g.n("Cast", [h_ok], "act_valid", "act/valid", to=F)
+    if soft_hearing:        # step8r4: the ear's voicing probability itself (no cut at .5), still none at the first step
+        h_pf = g.where("use_ext_b", ext_ok, voiced, "act_hp")
+        valid = g.n("Mul", [h_pf, g.n("Cast", [g.n("And", ["act_t_pos", "act_le"], "act_gate_b", "act/gate_b")], "act_gate", "act/gate", to=F)],
+                    "act_valid", "act/valid_p")
+    else:
+        valid = g.n("Cast", [h_ok], "act_valid", "act/valid", to=F)
     heard_v = g.n("Mul", [h_c, valid], "act_heard_v", "act/heard_v")
     heard_n = g.n("Mul", [g.n("Div", [g.n("Sub", [h_c, c("act/center", center)], "act_hd0", "act/h0"), c("act/scale", scale)], "act_hd1", "act/h1"), valid],
                   "act_heard_n", "act/heard_n")
     # the record of the step before into Rc (step8: observe() after the command): err, valid, pwm at instant t - 1
-    err = g.n("Mul", [g.n("Div", [g.n("Sub", [heard_v, S["cents_prev"]], "act_e0", "act/e0"), c("act/scale2", scale)], "act_e1", "act/e1"), valid], "act_err", "act/err")
+    err = g.n("Mul", [g.n("Div", [g.n("Sub", [h_c, S["cents_prev"]], "act_e0", "act/e0"), c("act/scale2", scale)], "act_e1", "act/e1"), valid], "act_err", "act/err")
     rec = g.n("Concat", [err, valid, pwm0], "act_rec", "act/rec", axis=1)                      # (1, 3)
     rec = g.n("Mul", [rec, g.n("Cast", [g.n("And", ["act_t_pos", g.n("LessOrEqual", [t0, length], "act_in_song", "act/in_song")], "act_wr", "act/write_b")],
                                "act_wrf", "act/write_f", to=F)], "act_rec_m", "act/rec_masked")
@@ -479,7 +493,12 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
                  "act_prev", "act/prev_x", axis=1)
     xa = g.n("Concat", [sc_row, sa_row, heard_n, valid, gap, pwm0, v0, prev_x], "act_feat", "act/features", axis=1)
     g.part(gru_graph(act, "nn", [("nn.head.0", "silu"), ("nn.head.2", None)], "Tanh", "pwm", "act", ""), "act/", {"features": xa, "h": act_h0})
-    xv = g.n("Concat", [sc_row, sv_row, heard_n, valid, gap, "act/pwm", open0], "valve_x", "valve/features", axis=1)
+    if soft_valve:          # step8r4: the valve reads the voice probability (inside the song) as well
+        vin_row = g.n("Reshape", [g.n("Mul", [vprob, g.n("Cast", [in_song], "valve_in_f", "valve/in_song_f", to=F)], "valve_sp", "valve/sp"),
+                                  "act/row"], "valve_sp_row", "valve/sp_row")
+    else:
+        vin_row = sv_row
+    xv = g.n("Concat", [sc_row, vin_row, heard_n, valid, gap, "act/pwm", open0], "valve_x", "valve/features", axis=1)
     g.part(gru_graph(valve, "valve", [("valve.out", None)], "Sigmoid", "open_prob", "valve", ""), "valve/", {"features": xv, "h": valve_h0})
     # the end network: voice and written mass around the play head, the listening's end and what is ahead
     col_e = c("end/cole", [ne, 1], np.int64)
@@ -578,7 +597,8 @@ def main():
     out = pathlib.Path(args.out or pathlib.Path(prof["runtime_path"]).parent / "onnx" / "step8_run.onnx")
     model = build(prof, sound_only=args.sound_only or bool(prof.get("sound_only")),
                   top_cut=not (args.no_top_cut or prof.get("top_cut") is False), soft_voice=bool(prof.get("soft_voice")),
-                  start_fill=prof.get("start_fill") is not False)
+                  start_fill=prof.get("start_fill") is not False, soft_hearing=bool(prof.get("soft_hearing")),
+                  soft_valve=bool(prof.get("soft_valve")))
     out.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(model, out)
     print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")

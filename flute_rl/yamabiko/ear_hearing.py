@@ -9,7 +9,9 @@ instead of the pitch with a noise model.  Per rig and every 10 ms:
   noise (e2e_audio.RawSelfAudio's sound) at a level drawn from the rig's recordings
 * over the rig's own background (``bank``: fan, motor and room, scripts/yamabiko_noise_bank.py)
 * the ear (frozen) reads the latest 320 samples: its pitch (decode: the weighted mean of the bins around the
-  best) and whether it heard a note (voicing probability >= ``threshold``).
+  best) and whether it heard a note (voicing probability >= ``threshold``; with ``soft`` the probability itself,
+  and the pitch the ear decodes every step, as step8r4's graph reads them: no 0/1 cut between the ear and the
+  networks).
 
 No gradient flows through what is heard (the ear's argmax), as on the rig; the play's loss still reaches the
 actuator through the plant.  ``physical_plant.listener_for`` makes one when ``physical_plant.LISTENER`` is set.
@@ -41,8 +43,8 @@ class EarListenerState:
 
 
 class EarListener:
-    def __init__(self, config, ear, bank=None, level=(.03, .15), threshold=.5, low_cents=None):
-        self.config, self.ear = config, ear
+    def __init__(self, config, ear, bank=None, level=(.03, .15), threshold=.5, low_cents=None, soft=False):
+        self.config, self.ear, self.soft = config, ear, soft
         self.queue = max(1, config.hearing_delay_steps + config.hearing_delay_jitter + 1)
         self.bank = bank                              # torch (N,) float32 on the ear's device, or None
         self.level, self.threshold = level, threshold
@@ -102,6 +104,11 @@ class EarListener:
         buf = torch.cat([state.buf[:, HOP:], y.float()], 1)
         logits, v = self.ear(buf)
         heard, p = self.decode(logits, v)
+        if self.soft:                                 # the probability, and the pitch decoded whatever it is
+            heard = heard.to(cents.dtype)
+            new = EarListenerState(history_cents, history_sounding, heard, torch.remainder(phase[:, -1], 2 * math.pi),
+                                   env[:, -1], buf, at, state.gain, state.harm)
+            return heard, p.to(cents.dtype), new
         valid = p >= self.threshold
         heard = torch.where(valid, heard.to(cents.dtype), state.last_cents)
         new = EarListenerState(history_cents, history_sounding, heard, torch.remainder(phase[:, -1], 2 * math.pi),
@@ -109,9 +116,9 @@ class EarListener:
         return heard, valid, new
 
 
-def ear_listener_factory(ear_path, bank_path=None, device="cuda"):
+def ear_listener_factory(ear_path, bank_path=None, device="cuda", soft=False):
     """A ``physical_plant.LISTENER``: config -> EarListener with the ear of ``ear_path`` (frozen) and the
-    background of ``bank_path`` (its .json gives the flute's level)."""
+    background of ``bank_path`` (its .json gives the flute's level); ``soft``: the voicing probability."""
     import json
     import pathlib
     from .ear_nn import EarConfig, torch_model
@@ -125,4 +132,4 @@ def ear_listener_factory(ear_path, bank_path=None, device="cuda"):
     if bank_path:
         bank = torch.tensor(np.load(bank_path), device=device)
         level = tuple(json.loads(pathlib.Path(bank_path).with_suffix(".json").read_text())["rms_open_p10_p90"])
-    return lambda config: EarListener(config, ear, bank, level)
+    return lambda config: EarListener(config, ear, bank, level, soft=soft)

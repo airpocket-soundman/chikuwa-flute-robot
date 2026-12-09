@@ -53,15 +53,21 @@ def recalled(memory, items, device):
     return out
 
 
+FULL = False          # --full: the network gives the whole key (mem.keynet_full), no guess added
+
+
 def table(rows, cfg, moves, rng):
-    """(features, target relative to the median guess, the median guess, true key) of every row moved by ``moves``."""
+    """(features, target, what the network's answer is added to, true key) of every row moved by ``moves``:
+    the target relative to the median guess, or with --full the key itself (added to 0)."""
     X, y, base, key = [], [], [], []
     for raw, voice, shift, _ in rows:
         for _ in range(moves):
             d = float(rng.uniform(-500, 500)) if moves > 1 else 0.0
-            f, guess = key_features(raw + d, voice, cfg)
+            f, guess = key_features(raw + d, voice, cfg, full=FULL)
             if f is None:
                 continue
+            if FULL:
+                guess = 0.0
             X.append(f); y.append(shift - d - guess); base.append(guess); key.append(shift - d)
     return (np.array(X, np.float32), np.array(y, np.float32), np.array(base), np.array(key))
 
@@ -73,7 +79,7 @@ class KeyNet(nn.Module):
                                  nn.Linear(hidden, 1))
 
     def forward(self, x):
-        return self.net(x)[:, 0] * 100.0           # cents relative to the median guess
+        return self.net(x)[:, 0] * 100.0           # cents relative to the median guess (--full: the key)
 
 
 def errors(net, rows, cfg, device):
@@ -82,7 +88,7 @@ def errors(net, rows, cfg, device):
     with torch.no_grad():
         pred = net(torch.tensor(X, device=device)).cpu().numpy() + base
     rule = np.array([key_from_raw(raw, voice, cfg) for raw, voice, _, _ in rows
-                     if key_features(raw, voice, cfg)[0] is not None])
+                     if key_features(raw, voice, cfg, full=FULL)[0] is not None])
     e_net, e_rule = np.abs(pred - key), np.abs(rule - key)
     return {"net_mean": float(e_net.mean()), "rule_mean": float(e_rule.mean()),
             "net_within_25": float(np.mean(e_net <= 25)), "rule_within_25": float(np.mean(e_rule <= 25)),
@@ -101,8 +107,15 @@ def main():
     ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
     ap.add_argument("--extra", nargs="*", default=["runs/archive/mlend_whistles"])
     ap.add_argument("--seed", type=int, default=13)
+    ap.add_argument("--full", action="store_true",
+                    help="the network gives the whole key, reading the median too: no rule's guess added (mem.keynet_full)")
+    ap.add_argument("--base-runtime", default=None,
+                    help="write the key network into a copy of this memory runtime (e.g. one with the hold head) "
+                         "instead of the memory's own arrays")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
+    global FULL
+    FULL = args.full
     started = time.time()
     ck = torch.load(args.memory, map_location=dev, weights_only=False)
     cfg = MemoryConfig(**ck["config"])
@@ -144,10 +157,15 @@ def main():
             print(f"step {step} loss {float(loss):.4f}  rig held out: net {r['net_mean']:.1f} rule {r['rule_mean']:.1f} cent"
                   f"  {time.time() - started:.0f}s", flush=True)
     net.eval()
-    report = {"memory": args.memory, "levels": list(KEY_LEVELS),
+    report = {"memory": args.memory, "levels": list(KEY_LEVELS), "full": FULL,
               "key_error": {k: errors(net, v, cfg, dev) for k, v in test_rows.items()}}
     print(json.dumps(report, indent=2), flush=True)
-    arrays = export(memory)
+    if args.base_runtime:
+        arrays = {k: v for k, v in np.load(args.base_runtime).items() if not k.startswith("mem.keynet")}
+    else:
+        arrays = export(memory)
+    if FULL:
+        arrays["mem.keynet_full"] = np.array(1, np.int64)
     for i, layer in enumerate(net.net):
         if hasattr(layer, "weight"):
             arrays[f"mem.keynet{i}.w"] = layer.weight.detach().cpu().numpy().astype(np.float32)

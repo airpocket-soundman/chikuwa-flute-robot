@@ -159,7 +159,7 @@ def memory_cache(memory):
 
 class Step8:
     def __init__(self, ear, memory_arrays, actuator_arrays, valve_arrays, heads, max_cents_above: float = 250.0,
-                 key_practice=None, soft_voice=False, start_fill=True):
+                 key_practice=None, soft_voice=False, start_fill=True, soft_hearing=False, soft_valve=False):
         self.ear = ear
         from .key_practice import KeyPractice
         self.key_practice = KeyPractice(key_practice) if key_practice is not None else None
@@ -169,6 +169,8 @@ class Step8:
         self.high = float(memory_arrays["mem.high"])
         self.max_cents_above = max_cents_above
         self.soft_voice = soft_voice
+        self.soft_hearing = soft_hearing        # the networks read the ear's voicing probability, not >= .5
+        self.soft_valve = soft_valve            # the valve reads the memory's voice probability, not >= .5
         self.start_fill = start_fill          # the rule filling the song's start with its first note
         # the networks' step in 10 ms steps: the actuator's, the valve's and the memory's must agree
         k = int(actuator_arrays["nn.tick"]) if "nn.tick" in actuator_arrays else 1
@@ -194,6 +196,7 @@ class Step8:
                    load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"]),
                    key_practice=load(profile["key_practice_path"]) if profile.get("key_practice_path") else None,
                    soft_voice=bool(profile.get("soft_voice")),
+                   soft_hearing=bool(profile.get("soft_hearing")), soft_valve=bool(profile.get("soft_valve")),
                    max_cents_above=float("inf") if profile.get("top_cut") is False else 250.0,
                    start_fill=profile.get("start_fill") is not False)
 
@@ -266,13 +269,13 @@ class Step8:
                     self.memory.listen(code)
                 out["voiced"] = bool(p >= self.ear.threshold)   # the server's end of the listening on silence
             elif heard is None:
-                heard = (cents, p >= self.ear.threshold)
+                heard = (cents, float(p) if self.soft_hearing else p >= self.ear.threshold)
         if self.mode == PLAY and self.player is not None:
             out.update(self._play_step(heard))
             if heard is not None:
-                out["heard"] = (float(heard[0]), bool(heard[1]))
+                out["heard"] = (float(heard[0]), bool(float(heard[1]) >= .5))
             if "t" in out:                               # the score at the play head (for the page's graphs)
-                out["target"] = (float(self.player.cents[out["t"]]), bool(self.player.voice[out["t"]]))
+                out["target"] = (float(self.player.cents[out["t"]]), bool(float(self.player.voice[out["t"]]) >= .5))
         return out
 
     def _start_play(self, shift):
@@ -302,6 +305,8 @@ class Step8:
             part.cents, part.voice = cents, voice
         if self.soft_voice:                                    # the actuator reads the voice probability
             self.player.act.voice = Recalled(self.memory, n, shift, "voice_p", lead=self.lead, tail=self.tail)
+        if self.soft_valve:                                    # and the valve too (step8r4)
+            self.player.voice = Recalled(self.memory, n, shift, "voice_p", lead=self.lead, tail=self.tail)
         self.max_cents = self.high + shift + self.max_cents_above
         self.t = 0
         # the reads the play will make (the song, its tail and what the end network looks past it), done ahead
@@ -400,8 +405,12 @@ class Step8:
             return {"pwm": -1.0, "valve": False}
         if self.t > 0 and heard is not None:
             h, ok = heard
-            ok = bool(ok) and np.isfinite(h) and h <= self.max_cents
-            self.player.observe(h if ok else 0.0, ok)
+            if self.soft_hearing:                        # the probability, the pitch whatever it is
+                v = float(ok) if (np.isfinite(h) and h <= self.max_cents) else 0.0
+                self.player.observe(h if v > 0 else 0.0, v)
+            else:
+                ok = bool(ok) and np.isfinite(h) and h <= self.max_cents
+                self.player.observe(h if ok else 0.0, ok)
         t = self.t
         if t >= len(self.player.cents) + 4 * self.tail:     # a limit, in case the end network never fires
             self.end_p = 1.0
