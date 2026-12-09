@@ -96,6 +96,10 @@ class Runtime:
         self.c.setdefault("kinetic_deadband_ratio", 1.0)
         self.c.setdefault("hold_u", .01)
         self.center, self.scale = self.c["feature_center"], self.c["feature_scale"]
+        self.song = None
+        if "twin" not in self.a:          # a twin-free network's file: no twin, no motor model (NNRuntime)
+            self.t = None
+            return
         self.t = dict(zip(TWIN_FIELDS, self.a["twin"].tolist()))
         c, t = self.c, self.t
         self.hidden, self.slot = int(c["hidden"]), int(c["song_slot"])
@@ -243,7 +247,9 @@ def export_nn(model, twin, row=0):
     the feature range) plus the network under ``nn.``.  Runtime classes: :func:`runtime_for`."""
     from .residual_performer import ResidualTwinPerformer
     arrays = export(ResidualTwinPerformer(model.plant).to(next(model.parameters()).device), twin, row)
-    arrays = {k: v for k, v in arrays.items() if k in ("twin", "constants")}
+    # a twin-free network (it reads the score and what it hears, nothing of a twin) is written without the twin
+    keep = ("constants",) if (model.config.twin_free and not model.config.song_slot and not model.config.positions)         else ("twin", "constants")
+    arrays = {k: v for k, v in arrays.items() if k in keep}
     arrays.update(_linear("nn.inp", model.inp))
     arrays.update({"nn.cell.w_ih": model.cell.weight_ih.detach().cpu().numpy().astype(np.float32),
                    "nn.cell.w_hh": model.cell.weight_hh.detach().cpu().numpy().astype(np.float32),
@@ -315,7 +321,7 @@ class NNRuntime(Runtime):
     def prepare(self, cents, voice, keep_song_memory=True):
         self.cents = np.asarray(cents, np.float64); self.voice = np.asarray(voice, bool)
         self.position, self.velocity = 0.0, 0.0
-        self.torque = 0.0 if self.self_home else -self.t["torque_gain"]
+        self.torque = 0.0 if (self.self_home or self.t is None) else -self.t["torque_gain"]
         self.current = 0.0
         self.fast = np.zeros(self.nn_hidden, np.float32)
         self.heard, self.valid, self.pwm = 0.0, False, 0.0
@@ -356,8 +362,9 @@ class NNRuntime(Runtime):
         y = silu(self.a["nn.head.0.w"] @ self.fast + self.a["nn.head.0.b"])
         out = self.a["nn.head.2.w"] @ y + self.a["nn.head.2.b"]
         self.pwm = float(np.tanh(out[0]))
-        for _ in range(self.tick):                # the twin's motor model runs in 10 ms steps
-            self.model_step(self.pwm)
+        if self.t is not None:                    # the twin's motor model runs in 10 ms steps (not in a twin-free file)
+            for _ in range(self.tick):
+                self.model_step(self.pwm)
         self._t = t
         valve = bool(out[1] >= 0.0) if self.nn_valve else bool(self.voice[t])     # sigmoid >= .5
         self.current = abs(self.pwm)              # until observe() hears the real one

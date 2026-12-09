@@ -344,6 +344,15 @@ class ListenerState:
     last_cents: torch.Tensor
 
 
+LISTENER = None      # set to a function config -> listener to hear otherwise (ear_hearing.ear_listener_factory)
+
+
+def listener_for(config: "PhysicalPlantConfig"):
+    """The listener a closed-loop play hears with: ``LISTENER`` when set (the ear on the flute's sound), else
+    ``AudibleListener`` (the pitch with a noise model)."""
+    return LISTENER(config) if LISTENER is not None else AudibleListener(config)
+
+
 class AudibleListener:
     """What the controller can hear: delayed, noisy pitch with drop-outs.
 

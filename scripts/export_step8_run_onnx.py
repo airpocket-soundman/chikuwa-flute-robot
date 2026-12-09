@@ -86,7 +86,7 @@ class Graph(G):
         return self.n("Where", [cond, a, b], name, f"switch/{name}")
 
 
-def build(profile):
+def build(profile, sound_only=False, top_cut=True, soft_voice=False):
     load = lambda p: {k: np.asarray(v) for k, v in np.load(p).items()}  # noqa: E731
     ear, mem = load(profile["ear_runtime_path"]), load(profile["memory_runtime_path"])
     act, valve, heads = load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"])
@@ -114,7 +114,7 @@ def build(profile):
     H_ACT, H_VALVE = act["nn.cell.w_hh"].shape[1], valve["valve.cell.w_hh"].shape[1]
     if "nn.record_freqs" in act:
         raise SystemExit("the graph keeps the practice record as a table (an actuator without nn.record_freqs)")
-    max_above = 250.0
+    max_above = 250.0 if top_cut else 1e9          # no top cut: every pitch the ear hears reaches the actuator
     g = Graph()
     c = g.c
     ax0, ax1 = c("ax0", [0], np.int64), c("ax1", [1], np.int64)
@@ -129,8 +129,13 @@ def build(profile):
 
     # ----- inputs
     frame = g.inp("frame", [1, 320])
-    button, double, shift = g.inp("button", [1, 1]), g.inp("double", [1, 1]), g.inp("shift", [1, 1])
-    ext_c, ext_ok, use_ext = g.inp("heard_ext", [1, 1]), g.inp("heard_ext_ok", [1, 1]), g.inp("use_ext", [1, 1])
+    button, double = g.inp("button", [1, 1]), g.inp("double", [1, 1])
+    if sound_only:          # nothing but the microphone and the buttons: no pitch handed in, no calibrated shift
+        shift = c("shift0", [[0.0]])
+        ext_c, ext_ok, use_ext = c("ext0", [[0.0]]), c("ext0", [[0.0]]), c("ext0", [[0.0]])
+    else:
+        shift = g.inp("shift", [1, 1])
+        ext_c, ext_ok, use_ext = g.inp("heard_ext", [1, 1]), g.inp("heard_ext_ok", [1, 1]), g.inp("use_ext", [1, 1])
     S = {}
     for name, shape in [("mode", [1, 1]), ("end_p", [1, 1]), ("W", [V1, 2 * K]), ("G", [1, GD]), ("A", [1, 1]),
                         ("hi", [1, 1]), ("lo", [1, 1]), ("H", [1, bins]), ("n", [1, 1]), ("tau", [1, 1]), ("t", [1, 1]),
@@ -454,7 +459,12 @@ def build(profile):
     sc = g.n("Div", [g.n("Sub", [cs, c("act/center2", center)], "act_sc0", "act/sc0"), c("act/scale3", scale)], "act_sc", "act/sc")
     sc_row = g.n("Reshape", [sc, c("act/row", [1, nw], np.int64)], "act_sc_row", "act/sc_row")
     sv_row = g.n("Reshape", [sv, "act/row"], "act_sv_row", "act/sv_row")
-    s0, v0 = sl(sc_row, 0, 1, 1, "act/s_now"), sl(sv_row, 0, 1, 1, "act/v_now")
+    if soft_voice:          # the actuator reads the voice probability (inside the song), the valve voice >= .5
+        sp = g.n("Mul", [vprob, g.n("Cast", [in_song], "act_in_f", "act/in_song_f", to=F)], "act_sp", "act/sp")
+        sa_row = g.n("Reshape", [sp, "act/row"], "act_sp_row", "act/sp_row")
+    else:
+        sa_row = sv_row
+    s0, v0 = sl(sc_row, 0, 1, 1, "act/s_now"), sl(sa_row, 0, 1, 1, "act/v_now")
     gap = g.n("Mul", [g.n("Sub", [s0, heard_n], "act_gap0", "act/gap0"), valid], "act_gap", "act/gap")
     # the previous play's record at t + PREV (clipped to the score's end), read from Rp
     ip = g.n("Min", [g.n("Add", [t0, c("act/prev", np.asarray(PREV, np.float32)[:, None])], "act_ip0", "act/ip0"), "act_lm1"], "act_ip", "act/i_prev")
@@ -463,7 +473,7 @@ def build(profile):
     back = g.n("GatherElements", [Rp0, ip3], "act_back", "act/back", axis=1)                   # (3, P): err, valid, pwm
     prev_x = g.n("Concat", [g.n("Reshape", [back, c("act/prow", [1, 3 * len(PREV)], np.int64)], "act_back_row", "act/back_row"), has0],
                  "act_prev", "act/prev_x", axis=1)
-    xa = g.n("Concat", [sc_row, sv_row, heard_n, valid, gap, pwm0, v0, prev_x], "act_feat", "act/features", axis=1)
+    xa = g.n("Concat", [sc_row, sa_row, heard_n, valid, gap, pwm0, v0, prev_x], "act_feat", "act/features", axis=1)
     g.part(gru_graph(act, "nn", [("nn.head.0", "silu"), ("nn.head.2", None)], "Tanh", "pwm", "act", ""), "act/", {"features": xa, "h": act_h0})
     xv = g.n("Concat", [sc_row, sv_row, heard_n, valid, gap, "act/pwm", open0], "valve_x", "valve/features", axis=1)
     g.part(gru_graph(valve, "valve", [("valve.out", None)], "Sigmoid", "open_prob", "valve", ""), "valve/", {"features": xv, "h": valve_h0})
@@ -556,10 +566,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--step", default="step8p8")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--sound-only", action="store_true",
+                    help="the graph's inputs are the microphone's frame and the buttons only (no heard_ext / use_ext / shift)")
+    ap.add_argument("--no-top-cut", action="store_true", help="hand the actuator every pitch the ear hears")
     args = ap.parse_args()
     prof = load_profiles()[args.step]
     out = pathlib.Path(args.out or pathlib.Path(prof["runtime_path"]).parent / "onnx" / "step8_run.onnx")
-    model = build(prof)
+    model = build(prof, sound_only=args.sound_only or bool(prof.get("sound_only")),
+                  top_cut=not (args.no_top_cut or prof.get("top_cut") is False), soft_voice=bool(prof.get("soft_voice")))
     out.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(model, out)
     print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")

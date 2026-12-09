@@ -80,6 +80,7 @@ def measure(result, cents, voice):
 RAW_RESTS = False      # --raw-rests: junk in the rests
 RECALL = None          # --recall-songs: (cents, voice) of songs as the memory recalls them, at the network's tick
 RECALL_SHARE = 0.0
+SOFT = False           # --soft-voice: the network reads the memory's voice probability (the loss masks stay >= .5)
 
 
 def song_set(rng, batch, steps, device, config):
@@ -93,13 +94,25 @@ def song_set(rng, batch, steps, device, config):
         cents = junk_rests(cents, voice, g)
     k = int(round(batch * RECALL_SHARE)) if RECALL is not None else 0
     if k:                                            # songs as step8 reads them from the memory (real rests)
-        rc, rv = RECALL
+        rc, rv = RECALL[:2]
+        if SOFT:
+            rv = RECALL[2]
         rows = rng.choice(len(rc), k)
         T = cents.shape[1]
         take = lambda a: np.stack([np.resize(r, T) for r in a[rows]])      # noqa: E731
         cents = torch.cat([cents[:batch - k], torch.tensor(take(rc), device=device, dtype=cents.dtype)])
+        voice = voice.float() if SOFT else voice
         voice = torch.cat([voice[:batch - k], torch.tensor(take(rv), device=device, dtype=voice.dtype)])
+    elif SOFT:
+        voice = voice.float()
     return cents, voice
+
+
+def split_voice(cents, voice):
+    """(cents, voice as a mask, what the network reads): with --soft-voice the probability, else None."""
+    if voice.is_floating_point():
+        return cents, voice >= .5, voice
+    return cents, voice, None
 
 
 def valve_miss(result, voice):
@@ -214,7 +227,21 @@ def main():
                          "the plant stays at 10 ms, the command held for the tick")
     ap.add_argument("--seed", type=int, default=20261122)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--soft-voice", action="store_true",
+                    help="with --recall-songs made with their probability: the network reads the memory's voice "
+                         "probability, not voice >= .5 (the synthetic songs' 0/1 as it is)")
+    ap.add_argument("--ear-hearing", default=None, metavar="EAR.pt",
+                    help="hear the flute through this ear on its rendered sound over the rig's background "
+                         "(flute_rl/yamabiko/ear_hearing.py) instead of the pitch with a noise model; the motor's "
+                         "masking is then left to the sound")
+    ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy", help="--ear-hearing: the rig's background")
     args = ap.parse_args(); device = args.device
+    hearing = {}
+    if args.ear_hearing:
+        from flute_rl.yamabiko import physical_plant as _pp
+        from flute_rl.yamabiko.ear_hearing import ear_listener_factory
+        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device)
+        hearing = {"motor_masking": 0.0}
     if args.no_dump:
         args.dump_steps = []
     elif args.dump_steps is None:                    # the log for the twin viewer, kept by default
@@ -227,9 +254,9 @@ def main():
         import yamabiko_twin_finetune
         yamabiko_twin_finetune.SHIFTED["flute_offset_cents"] = args.offset_spread
     twin, temp_c, plant_name = load_twin(args.twin, device)
-    plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **({"temp_c": temp_c} if temp_c else {})))
+    plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **hearing, **({"temp_c": temp_c} if temp_c else {})))
     train_plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(
-        plant_name, soft_deadband=args.soft_deadband, **({"temp_c": temp_c} if temp_c else {})))
+        plant_name, soft_deadband=args.soft_deadband, **hearing, **({"temp_c": temp_c} if temp_c else {})))
     teacher = ResidualTwinPerformer.from_checkpoint(torch.load(args.teacher, map_location=device, weights_only=False),
                                                     plant, device).eval()
     if args.init:
@@ -258,21 +285,22 @@ def main():
     else:
         model = NNTwinPerformer(plant, NNConfig(positions=args.positions and not args.twin_free,
                                                 twin_free=args.twin_free, tick=args.tick or 1)).to(device)
-    global TICK, RAW_RESTS, RECALL, RECALL_SHARE
+    global TICK, RAW_RESTS, RECALL, RECALL_SHARE, SOFT
     TICK, RAW_RESTS = model.config.tick, model.config.raw_rests
     if args.recall_songs:
         r = np.load(args.recall_songs)
         if int(r["tick"]) != TICK:
             raise SystemExit(f"{args.recall_songs} is in steps of {int(r['tick'])}, the network's of {TICK}")
-        RECALL, RECALL_SHARE = (r["cents"], r["voice"]), args.recall_share
+        RECALL, RECALL_SHARE = (r["cents"], r["voice"], r["prob"] if "prob" in r else r["voice"]), args.recall_share
+        SOFT = args.soft_voice and "prob" in r
     if TICK > 1 and args.imitate_steps:
         raise SystemExit("imitation needs a teacher at the network's tick: start from --init")
     generator = torch.Generator(device).manual_seed(args.seed)
     eval_rigs = rigs_around(twin, 48, args.spread, torch.Generator(device).manual_seed(7777))
     eval_twin = repeat(twin, 48)
     lead = (120 // TICK, 200 // TICK) if model.config.self_home else None
-    eval_cents, eval_voice = with_lead(*song_set(np.random.default_rng(900), 48, 500, device, plant.config),
-                                       np.random.default_rng(901), lead)
+    eval_cents, eval_voice, eval_vin = split_voice(*with_lead(*song_set(np.random.default_rng(900), 48, 500, device, plant.config),
+                                                              np.random.default_rng(901), lead))
     batch_twin = repeat(twin, args.batch)
 
     practice = bool(model.config.song_slot or model.config.prev_play)
@@ -309,7 +337,7 @@ def main():
             model.eval()
             for play in range(args.eval_plays if practice else 1):
                 result = model.perform(plant, eval_cents, eval_voice, eval_rigs, eval_twin,
-                                       torch.Generator(device).manual_seed(play), song=song)
+                                       torch.Generator(device).manual_seed(play), song=song, voice_in=eval_vin)
                 song = result["song"]
                 error, tv = measure(result, eval_cents, eval_voice)
                 per_play.append(round(float(error[eval_voice].abs().mean()), 2))
@@ -364,7 +392,7 @@ def main():
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.steps, eta_min=args.lr * .03)
     for step in range(1, args.steps + 1):
         rigs = rigs_around(twin, args.batch, args.spread, generator)
-        cents, voice = with_lead(*song_set(rng, args.batch, args.song_steps, device, plant.config), rng, lead)
+        cents, voice, vin = split_voice(*with_lead(*song_set(rng, args.batch, args.song_steps, device, plant.config), rng, lead))
         if rig_mode:                                   # different songs on the same rigs, the rig memory kept
             rig, loss, weights = None, 0.0, np.linspace(.3, 1.0, args.songs_per_rig)
             answer = model.rig_answer(rigs, batch_twin)
@@ -394,7 +422,7 @@ def main():
         trace = {} if step in args.dump_steps and args.dump_dir else None
         for weight in weights:                         # the same songs on the same rigs, the memory kept
             result = model.perform(train_plant, cents, voice, rigs, batch_twin, generator, song=song,
-                                   trace=trace if weight == weights[-1] else None)
+                                   trace=trace if weight == weights[-1] else None, voice_in=vin)
             song = result["song"]
             error, tv = measure(result, cents, voice)
             miss = valve_miss(result, voice)

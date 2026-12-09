@@ -136,10 +136,21 @@ def main():
     ap.add_argument("--spread", type=float, default=.12)
     ap.add_argument("--seed", type=int, default=20261123)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--ear-hearing", default=None, metavar="EAR.pt",
+                    help="hear the flute through this ear on its rendered sound over the rig's background "
+                         "(flute_rl/yamabiko/ear_hearing.py) instead of the pitch with a noise model; the motor's "
+                         "masking is then left to the sound")
+    ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy", help="--ear-hearing: the rig's background")
     args = ap.parse_args(); device = args.device
+    hearing = {}
+    if args.ear_hearing:
+        from flute_rl.yamabiko import physical_plant as _pp
+        from flute_rl.yamabiko.ear_hearing import ear_listener_factory
+        _pp.LISTENER = ear_listener_factory(args.ear_hearing, args.noise_bank or None, device)
+        hearing = {"motor_masking": 0.0}
     torch.manual_seed(args.seed); rng = np.random.default_rng(args.seed)
     twin, temp_c, plant_name = load_twin(args.twin, device)
-    plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **({"temp_c": temp_c} if temp_c else {})))
+    plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **hearing, **({"temp_c": temp_c} if temp_c else {})))
     actuator = NNTwinPerformer.from_checkpoint(torch.load(args.actuator, map_location=device, weights_only=False),
                                                plant, device).eval()
     for p in actuator.parameters():

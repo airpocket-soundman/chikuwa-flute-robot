@@ -4,7 +4,7 @@
 
 Synthetic whistles and the rig's (not the held-out takes) are heard by the ear and written into the memory, and
 read back as step8 reads them: the recalled pitch moved by the key (the rule's, score_memory.key_from_raw) into
-the flute's range, voice where its probability is 0.5 or more, and in the rests the pitch the memory gives there
+the flute's range, voice where its probability is 0.5 or more (and the probability itself, ``prob``), and in the rests the pitch the memory gives there
 (no rule holding the note).  Cut into stretches of ``--ticks`` steps of the memory (with at least 10 % voiced).
 """
 from __future__ import annotations
@@ -34,6 +34,10 @@ def main():
     ap.add_argument("--crops", type=int, default=3, help="stretches cut per song")
     ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
     ap.add_argument("--seed", type=int, default=23)
+    ap.add_argument("--runtime", default=None,
+                    help="a memory runtime .npz (e.g. models/step8p9/mem_t20_02kh_runtime.npz): its key network for the "
+                         "key and its hold head for the rests' pitch, as step8 reads them, instead of the rule's key and "
+                         "the raw pitch in the rests")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
     started = time.time()
@@ -46,26 +50,35 @@ def main():
     items = at_tick(make(rng, args.songs, (4.0, 40.0), ear, cfg, dev), tick)
     real_train, _ = real_items(args.real, HOLDOUT, ear, cfg, dev, np.random.default_rng(args.seed + 7), crops=4)
     items += at_tick(real_train, tick)
-    cents, voice = [], []
+    cents, voice, probs = [], [], []
+    rt = None
+    if args.runtime:
+        from flute_rl.yamabiko.score_memory import MemoryRuntime, hold_pitch
+        rt = MemoryRuntime(dict(np.load(args.runtime)))
     for raw, prob, _, n in recalled(memory, items, dev):
         on = prob >= .5
         if on.sum() < 10:
             continue
-        c = np.clip(raw + key_from_raw(raw, prob, cfg), cfg.low, cfg.high)
+        if rt is None:
+            c = np.clip(raw + key_from_raw(raw, prob, cfg), cfg.low, cfg.high)
+        else:
+            key = rt.shift_from_raw(raw, prob)
+            c = np.clip(hold_pitch(rt.a, raw, prob) + key if "mem.hold.0.w" in rt.a else raw + key, cfg.low, cfg.high)
         for _ in range(args.crops):
             if n <= args.ticks:
                 a = 0
             else:
                 a = int(rng.integers(0, n - args.ticks))
-            cc, vv = c[a:a + args.ticks], on[a:a + args.ticks]
+            cc, vv, pp = c[a:a + args.ticks], on[a:a + args.ticks], prob[a:a + args.ticks]
             if len(cc) < args.ticks:                 # a short song: its last pitch held, silent
                 pad = args.ticks - len(cc)
                 cc, vv = np.r_[cc, np.full(pad, cc[-1])], np.r_[vv, np.zeros(pad, bool)]
+                pp = np.r_[pp, np.zeros(pad)]
             if vv.mean() < .1:
                 continue
-            cents.append(cc.astype(np.float32)); voice.append(vv)
+            cents.append(cc.astype(np.float32)); voice.append(vv); probs.append(np.asarray(pp, np.float32))
     out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out, cents=np.stack(cents), voice=np.stack(voice), tick=tick)
+    np.savez(out, cents=np.stack(cents), voice=np.stack(voice), prob=np.stack(probs), tick=tick)
     print(f"saved {out}: {len(cents)} stretches of {args.ticks} steps of {tick * 10} ms from {len(items)} songs  "
           f"{time.time() - started:.0f}s")
 

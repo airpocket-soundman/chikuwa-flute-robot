@@ -24,7 +24,7 @@ from torch import nn
 from .adaptive_memory import AdaptiveMemoryConfig, Writer
 from .deterministic_pipeline import EncoderlessDeterministicPerformer
 from .features import PREV_LOOK, SONG_LOOKAHEAD, WINDOW, looks
-from .physical_plant import AudibleListener, DifferentiableMotorFlute
+from .physical_plant import AudibleListener, DifferentiableMotorFlute, listener_for
 
 # what the rig memory holds (step7, as rapid motor adaptation): the rig against the twin, each -1..1
 RIG_AUX = ("torque_gain", "coulomb_friction", "viscous_friction", "max_velocity_strokes_s", "deadband",
@@ -245,14 +245,15 @@ class NNTwinPerformer(nn.Module):
 
     # ----- closed loop on the simulator ------------------------------------------------------------
     def perform(self, plant, cents, voice, parameters, twin, generator=None, start_position=None, song=None,
-                rig=None, rig_write=True, trace=None):
+                rig=None, rig_write=True, trace=None, voice_in=None):
         """Play ``cents``/``voice`` (B, T) on the simulated rigs ``parameters``; ``twin`` is the fitted rig
         whose motor model gives the open-loop guess.  Returns pitch_cents (emitted) and pwm, (B, T), and the
         song memory after the play (pass it back as ``song`` to play the same song again).  ``trace``: a dict
         that gets the plunger position, the air (valve), whether the flute sounded and what was heard, (B, T),
         for the twin viewer (docs/twin_viewer)."""
         batch, steps = cents.shape; device, dtype = cents.device, cents.dtype
-        listener = AudibleListener(plant.config)
+        listener = listener_for(plant.config)
+        heard_voice = voice if voice_in is None else voice_in      # what the network reads: the memory's probability
         cfg = self.config
         state = plant.initial_state(batch, device, dtype)
         if start_position is not None:
@@ -283,7 +284,7 @@ class NNTwinPerformer(nn.Module):
             rig = rig if rig is not None else torch.zeros(batch, cfg.rig_memory, device=device, dtype=dtype)
         played, pwms = [], []
         for t in range(steps):
-            x = self.features(cents, voice, t, heard, valid, pwm, estimate, twin, song, current, rig)
+            x = self.features(cents, heard_voice, t, heard, valid, pwm, estimate, twin, song, current, rig)
             pwm, logit, fast = self.act_all(x, fast)
             emitted_sum, opened_sum = 0.0, 0.0
             for _ in range(cfg.tick):                                     # the rig's 10 ms steps of this tick
@@ -309,9 +310,9 @@ class NNTwinPerformer(nn.Module):
                 valve_soft.append(opened_sum / cfg.tick)
             emitted = emitted_sum / cfg.tick if cfg.tick > 1 else emitted   # the pitch over the tick
             if self.config.song_slot:
-                self.write(song, cents, voice, t, heard, valid, estimate, pwm, fast)
+                self.write(song, cents, heard_voice, t, heard, valid, estimate, pwm, fast)
             if cfg.rig_memory and rig_write:
-                rig = self.write_rig(rig, cents, voice, t, heard, valid, estimate, pwm, fast)
+                rig = self.write_rig(rig, cents, heard_voice, t, heard, valid, estimate, pwm, fast)
             if cfg.prev_play:
                 normalize = plant.config.normalize
                 rec_err.append(torch.where(valid, normalize(heard) - normalize(cents[:, t]), torch.zeros_like(heard)))

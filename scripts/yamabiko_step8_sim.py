@@ -207,11 +207,22 @@ def main():
                                                  "default: the profile's twin_runtime, else the one stored with its actuator")
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy",
                     help="--hear sound: the rig's background (and the flute's level in its .json); empty for none")
+    ap.add_argument("--graph", default=None,
+                    help="play with this step8 ONNX graph (scripts/export_step8_run_onnx.py; step8_onnx.Step8Graph), the "
+                         "integrated network as the rig runs it, instead of the NumPy step8 of --step")
+    ap.add_argument("--no-top-cut", action="store_true",
+                    help="hand the actuator every pitch the ear hears, not only those below the score's top + 250 cent")
     ap.add_argument("--domain", type=float, default=.5, help="--hear sound: strength of the microphone's nuisances")
     args = ap.parse_args()
     profiles = load_profiles()
     p8, base = profiles[args.step], profiles[args.baseline]
     step8 = Step8.from_profile(p8)
+    if args.no_top_cut:
+        step8.max_cents_above = float("inf")
+    player = step8
+    if args.graph:
+        from flute_rl.yamabiko.step8_onnx import Step8Graph
+        player = Step8Graph(args.graph)
     constants, twin = rig_arrays(args.twin or (p8["twin_runtime_path"] if "twin_runtime_path" in p8 else p8["runtime_path"]))
     rng = np.random.default_rng(args.seed)
     cfg = MemoryConfig(low=p8.get("low_cents", -10.0), high=p8.get("high_cents", 1200.0))
@@ -239,7 +250,7 @@ def main():
         seed = 900 + len(rows)
         for r, rig in enumerate(rigs_around(constants, twin, args.rigs, seed=seed)):
             sound = FluteSound(rig, np.random.default_rng(seed * 100 + r), args.domain, bank, level)                 if args.hear == "sound" else None
-            runs = episode(step8, frames, rig, np.random.default_rng(r), args.plays, sound)
+            runs = episode(player, frames, rig, np.random.default_rng(r), args.plays, sound)
             outs = {}
             for label, (c, v) in (("rule", (ref_c, ref_v)), ("memory_array", (arr_c, arr_v))):
                 runtime = runtime_for(dict(np.load(base["runtime_path"])))

@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from .features import WINDOW, looks
-from .physical_plant import AudibleListener
+from .physical_plant import AudibleListener, listener_for
 
 VALVE_FEATURES = 2 * len(WINDOW) + 7    # window, heard (3), actuator pwm, twin position / velocity, valve before
 
@@ -70,7 +70,7 @@ def play_with_valve(actuator, valve, plant, cents, voice, parameters, twin, gene
     valve network's outputs carry gradients.  Returns emitted pitch, the open probability the air follows,
     whether the flute sounded, and the commanded open probability, all (B, T)."""
     batch, steps = cents.shape; device, dtype = cents.device, cents.dtype
-    listener = AudibleListener(plant.config)
+    listener = listener_for(plant.config)
     with torch.no_grad():
         state = plant.initial_state(batch, device, dtype)
         state.position = torch.rand(batch, generator=generator, device=device, dtype=dtype) * .8

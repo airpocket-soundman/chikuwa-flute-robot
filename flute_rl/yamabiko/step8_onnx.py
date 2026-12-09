@@ -87,8 +87,12 @@ class Step8Graph:
     def _run(self, frame, button, double, shift, heard):
         st = self.st
         st["frame"][:] = 0.0 if frame is None else (np.asarray(frame, np.float32) / (32768.0 if np.asarray(frame).dtype.kind in "iu" else 1.0))
-        st["button"][:], st["double"][:], st["shift"][:] = float(button), float(double), float(shift)
-        if heard is not None:
+        st["button"][:], st["double"][:] = float(button), float(double)
+        if "shift" in st:
+            st["shift"][:] = float(shift)
+        if "use_ext" not in st:                         # a sound-only graph: what it hears is the frame
+            pass
+        elif heard is not None:
             st["heard_ext"][:] = float(heard[0]) if np.isfinite(heard[0]) else 0.0
             st["heard_ext_ok"][:] = float(bool(heard[1]) and np.isfinite(heard[0]))
             st["use_ext"][:] = 1.0
@@ -123,7 +127,7 @@ class Step8Graph:
         if self.mode == 2 and float(res["t_next"].ravel()[0]) > t_before:            # the actuator played this step
             out["t"] = int(t_before)
             out["target"] = (float(res["target_cents"].ravel()[0]), bool(float(res["target_voice"].ravel()[0]) >= .5))
-            if heard is not None:
+            if heard is not None and "use_ext" in st:
                 out["heard"] = (float(heard[0]), bool(heard[1]))
             else:
                 h, v = out["heard_pitch"]

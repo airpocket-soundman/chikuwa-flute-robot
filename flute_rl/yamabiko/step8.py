@@ -134,12 +134,14 @@ class Recalled:
                 cents = min(max(raw + self.memory._song_shift[1] + self.adjust, self.memory.low), self.memory.high)
             return cents + self.shift
         cents, p, _ = self.cache(i)
+        if self.field == "voice_p":                  # the probability itself (an actuator trained on it)
+            return float(p) if 0 <= u < self.n else 0.0
         return bool(0 <= u < self.n and p >= .5)
 
     def __getitem__(self, idx):
         if np.ndim(idx) == 0:
             return self._one(idx)
-        return np.array([self._one(i) for i in idx], np.float64 if self.field == "cents" else bool)
+        return np.array([self._one(i) for i in idx], bool if self.field == "voice" else np.float64)
 
 
 def memory_cache(memory):
@@ -157,7 +159,7 @@ def memory_cache(memory):
 
 class Step8:
     def __init__(self, ear, memory_arrays, actuator_arrays, valve_arrays, heads, max_cents_above: float = 250.0,
-                 key_practice=None):
+                 key_practice=None, soft_voice=False):
         self.ear = ear
         from .key_practice import KeyPractice
         self.key_practice = KeyPractice(key_practice) if key_practice is not None else None
@@ -166,6 +168,7 @@ class Step8:
         self.h = {k: np.asarray(v) for k, v in heads.items()}
         self.high = float(memory_arrays["mem.high"])
         self.max_cents_above = max_cents_above
+        self.soft_voice = soft_voice
         # the networks' step in 10 ms steps: the actuator's, the valve's and the memory's must agree
         k = int(actuator_arrays["nn.tick"]) if "nn.tick" in actuator_arrays else 1
         kv = int(valve_arrays["valve.tick"]) if "valve.tick" in valve_arrays else 1
@@ -188,7 +191,9 @@ class Step8:
         load = lambda p: dict(np.load(p))
         return cls(Ear(load(profile["ear_runtime_path"])), load(profile["memory_runtime_path"]),
                    load(profile["runtime_path"]), load(profile["valve_runtime_path"]), load(profile["heads_path"]),
-                   key_practice=load(profile["key_practice_path"]) if profile.get("key_practice_path") else None)
+                   key_practice=load(profile["key_practice_path"]) if profile.get("key_practice_path") else None,
+                   soft_voice=bool(profile.get("soft_voice")),
+                   max_cents_above=float("inf") if profile.get("top_cut") is False else 250.0)
 
     def reset(self):
         self.mode = IDLE
@@ -293,6 +298,8 @@ class Step8:
         self.plays = self.plays + 1 if again else 1
         for part in (self.player, self.player.act):           # the look-ahead reads the memory, no array
             part.cents, part.voice = cents, voice
+        if self.soft_voice:                                    # the actuator reads the voice probability
+            self.player.act.voice = Recalled(self.memory, n, shift, "voice_p", lead=self.lead, tail=self.tail)
         self.max_cents = self.high + shift + self.max_cents_above
         self.t = 0
         # the reads the play will make (the song, its tail and what the end network looks past it), done ahead
