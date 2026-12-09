@@ -133,10 +133,11 @@ class Server:
         st = self.link.status
         cents, conf, db = heard_pitch(self.link.audio.latest(PITCH_FRAME))
         out = {"pwm": self.pwm, "brake": self.brake, "valve": self.valve, "fan": self.fan_on, "fan_duty": self.fan_duty,
-               "max_pwm": self.max_pwm, "mic_db": round(db, 1),
+               "max_pwm": self.max_pwm, "flip": self.link.flip, "mic_db": round(db, 1),
                "pitch_hz": round(440 * 2 ** (cents / 1200), 1) if np.isfinite(cents) else None,
                "pitch_conf": round(conf, 3), "audio_gaps": self.link.audio.gaps, "link_bad": self.link.bad}
         if st is not None:
+            # applied_pwm is the firmware's own sign: -pwm when flip is on
             out.update({"mcu_ms": st.ms, "applied_pwm": st.pwm / 1000, "isense_mv": st.isense_mv,
                         "isense_peak_mv": st.isense_peak_mv, "fan_rpm": st.fan_rpm, "fan_resends": self.link.fan_resends, "button_count": st.buttons,
                         "button_held": bool(st.flags & FLAG_BUTTON), "valve_open": bool(st.flags & FLAG_VALVE),
@@ -771,7 +772,8 @@ class Server:
     def serve(self):
         self.link.limit(self.max_pwm)
         self.link.start()
-        self.log(f"yamabiko server on port {self.port}, max pwm {self.max_pwm}, lease {self.lease} s")
+        self.log(f"yamabiko server on port {self.port}, max pwm {self.max_pwm}, lease {self.lease} s"
+                 + (", ACTUATOR SIGN FLIPPED" if self.link.flip else ""))
         try:
             while self.running:
                 self.tick()
@@ -796,11 +798,13 @@ def main(argv=None):
     ap.add_argument("--lease", type=float, default=2.0)
     ap.add_argument("--no-flash", action="store_true", help="do not flash build_fw when the firmware is silent")
     ap.add_argument("--wait", type=float, default=0.0, help="keep trying to open the link this long (at boot)")
+    ap.add_argument("--flip", action="store_true",
+                    help="reverse the actuator's sign for a motor wired the other way round (or YAMABIKO_FLIP=1)")
     args = ap.parse_args(argv)
     until = time.monotonic() + args.wait
     while True:
         try:
-            link = Link(args.dev)
+            link = Link(args.dev, flip=True if args.flip else None)   # None: YAMABIKO_FLIP decides
             break
         except OSError as exc:              # e.g. arduino-router still holds /dev/ttyHS1
             if time.monotonic() >= until:

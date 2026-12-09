@@ -21,6 +21,7 @@ class FakeLink:
         self.audio, self.texts, self.bad = Audio(60.0), [], 0
         self.status, self.sent = None, []
         self.pwm, self.valve, self.fan_state, self.max_pwm = 0, False, (False, 0.0), 1.0
+        self.flip = False         # as hw.Link: the actuator's sign turned on its way to the firmware
         self.t0, self.made = time.monotonic(), 0
         self.buttons = 7          # the board button's press count
         self.panel_events, self.panel_pages = [], []
@@ -40,6 +41,8 @@ class FakeLink:
     def valve_positions(self, *a): self.sent.append(("K",) + a)
 
     def command(self, pwm, valve, brake=False):
+        if self.flip:
+            pwm = -pwm
         self.pwm, self.valve = int(round(max(-self.max_pwm, min(self.max_pwm, pwm)) * 1000)), valve
 
     def poll(self, timeout):

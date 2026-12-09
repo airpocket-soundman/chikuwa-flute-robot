@@ -102,9 +102,15 @@ class Audio:
 
 
 class Link:
-    """The firmware's packet link (see the protocol at the top of mcu/yamabiko_fw/yamabiko_fw.ino)."""
+    """The firmware's packet link (see the protocol at the top of mcu/yamabiko_fw/yamabiko_fw.ino).
 
-    def __init__(self, dev: str = "/dev/ttyHS1", baud: int = 921600):
+    ``flip`` reverses the actuator's sign on its way to the firmware, for a motor wired the other way round
+    (2026-12-09: the plunger's own connector could not be turned round, so the sign is turned here instead).
+    This is the one place the sign is flipped -- every command of the server and of RealRig goes through
+    :meth:`command` -- and ``YAMABIKO_FLIP=1`` in the environment sets it for anything that opens a link.
+    """
+
+    def __init__(self, dev: str = "/dev/ttyHS1", baud: int = 921600, flip: bool | None = None):
         import fcntl  # Linux only; the rest of this module also loads on the PC
         import termios
         self.fd = os.open(dev, os.O_RDWR | os.O_NOCTTY)
@@ -126,6 +132,7 @@ class Link:
         self.fan_wanted = (False, 0.0)          # the fan as last asked for (``fan``)
         self.fan_resent_at = 0.0
         self.fan_resends = 0                    # times the fan was switched on again (it had been switched off)
+        self.flip = (os.environ.get("YAMABIKO_FLIP", "") not in ("", "0")) if flip is None else bool(flip)
 
     def close(self) -> None:
         os.close(self.fd)
@@ -145,6 +152,9 @@ class Link:
         self.send(b"X")
 
     def command(self, pwm: float, valve: bool, brake: bool = False) -> None:
+        """``pwm`` as the control asks for it: + raises the pitch.  With ``flip`` the firmware gets -pwm."""
+        if self.flip:
+            pwm = -float(pwm)
         p = int(round(max(-1.0, min(1.0, float(pwm))) * 1000.0))
         self.send(b"C" + struct.pack("<hB", p, (1 if valve else 0) | (2 if brake else 0)))
         self.keep_fan()
@@ -272,7 +282,9 @@ class RealRig:
                 "fan_rpm", "servo_pos", "sample", "late_ms")
 
     def __init__(self, link: Link, flip: bool = False, max_pwm: float = 1.0, pitch_enabled: bool = True):
-        self.link, self.flip, self.max_pwm, self.pitch_enabled = link, flip, max_pwm, pitch_enabled
+        self.link, self.max_pwm, self.pitch_enabled = link, max_pwm, pitch_enabled
+        if flip:                                 # the sign lives in the link, so one flip cannot undo another
+            link.flip = True
         self.ear = None   # an ear_nn.Ear to hear with instead of YIN (step3)
         self.t_next = None
         self.late_steps = 0
@@ -291,8 +303,12 @@ class RealRig:
         self.t_next = time.monotonic() + DT
         self.t0 = time.monotonic()
 
+    @property
+    def flip(self) -> bool:
+        return self.link.flip
+
     def send(self, pwm: float, valve: bool) -> None:
-        self.link.command(-pwm if self.flip else pwm, valve)
+        self.link.command(pwm, valve)
 
     def step(self, pwm, valve) -> dict:
         p = float(np.asarray(pwm).reshape(-1)[0])
