@@ -64,3 +64,30 @@ def test_the_newest_step8_is_where_it_starts(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "STEP_FILE", tmp_path / "web_step.txt")       # nothing chosen before
     j = m.WhistleJob(None, 0, m.shown_profiles(PROFILES))
     assert j.step == STEP8[-1]
+
+
+def test_tune_says_so_when_the_actuator_draws_no_current():
+    """A dead actuator used to read as "the end switch cut the current": every sweep ended after 0.3 s and the
+    run finished wherever the plunger had been left (2026-12-09, a motor whose lead was open)."""
+    import threading
+
+    sys.path.insert(0, str(ROOT / "tests"))
+    from flute_rl.yamabiko.remote import Remote, RemoteError
+    from flute_rl.yamabiko.server import Server
+    from test_yamabiko_server import FakeLink
+
+    class NoCurrent(FakeLink):
+        def poll(self, timeout):
+            super().poll(timeout)
+            self.status.isense_mv = self.status.isense_peak_mv = 0
+
+    link = NoCurrent()
+    srv = Server(link, port=0, max_pwm=1.0, lease=5.0, log=lambda s: None)
+    threading.Thread(target=srv.serve, daemon=True).start()
+    try:
+        with Remote(port=srv.port, forward=False) as rig:
+            with pytest.raises(RemoteError, match="no current"):
+                rig.call("tune", warmup_s=0.0, pwm=.6, timeout=60)
+    finally:
+        srv.running = False
+    assert link.pwm == 0 and not link.valve                      # left safe

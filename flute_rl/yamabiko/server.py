@@ -34,6 +34,8 @@ from .hw import (FLAG_BUTTON, FLAG_FAN, FLAG_SERVO_SILENT, FLAG_TIMEOUT, FLAG_VA
                  RealRig, heard_pitch)
 
 STEP_S = 0.01
+MOVING_MV = 3          # the current sense (0.1 ohm in the driver's GND leg) at or below this:
+                       # the end switch cut it, or nothing is connected to J2
 HOME = pathlib.Path("/home/arduino")
 FLASH = [str(HOME / ".arduino15/packages/arduino/tools/remoteocd/0.0.4-rc.4/remoteocd"), "upload", "-f",
          str(HOME / ".arduino15/packages/arduino/hardware/zephyr/0.53.1/variants/arduino_uno_q_stm32u585xx/"
@@ -269,6 +271,10 @@ class Server:
                                     plan=str(req.get("plan", "default")), max_cents=req.get("max_cents"))
         finally:
             self.safe("calibration done")
+        drew = max(rig.log["isense_peak_mv"] or [0])
+        if drew <= MOVING_MV:                            # the plunger never moved: the record is worthless
+            raise RuntimeError(f"the actuator drew no current (peak {drew} mV over the whole run, 0.1 ohm shunt): "
+                               "is the motor connected to J2?")
         out = req.get("out")
         if out:
             pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
@@ -593,15 +599,22 @@ class Server:
                 rig.step(-1.0, False)
             for _ in range(80):
                 step(-.3, True, "home")
+            drew = 0
             for direction, name in ((1, "out"), (-1, "in")):
+                moving = False                          # the current seen on this run: only then does its end
                 for k in range(500):                    # 5 s at most; the end switch cuts the current
                     peak = step(direction * pwm, True, name)
-                    if k > 30 and 0 <= peak <= 3:
-                        break
+                    drew = max(drew, peak)
+                    moving = moving or peak > MOVING_MV
+                    if k > 30 and moving and 0 <= peak <= MOVING_MV:
+                        break                           # the end switch cut it: this way is done
                 for _ in range(30):
                     step(0.0, True, name + "_end")
         finally:
             self.safe("tune done")
+        if drew <= MOVING_MV:                            # no current at all: without this the run ends at once
+            raise RuntimeError(f"the actuator drew no current (peak {drew} mV over the whole run, 0.1 ohm shunt): "
+                               "is the motor connected to J2?")
         home = [h for h, p in zip(heard, phase) if p == "home" and h is not None][20:]
         if len(home) < 10:
             raise RuntimeError("the home note was not heard: is the flute sounding?")
