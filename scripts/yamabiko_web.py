@@ -1490,7 +1490,8 @@ def make_handler(bench: Bench, whistle: "WhistleJob"):
 
 
 def shown_profiles(profiles, steps=None):
-    """The versions the page and the panel offer: by default the newest step8 (the one with the heads) and
+    """The versions the page and the panel offer: by default the profiles marked ``"shown": true`` (2026-12-10:
+    step8r4, step9a and classic); when none is marked, the newest step8 (the one with the heads) and
     "classic" to compare it with -- the other steps stay in models/ for the tests and the simulator, out of the
     way on the rig (2026-12-09).  ``steps``: "all", or the names to show, comma separated."""
     if steps and steps.strip() == "all":
@@ -1501,8 +1502,10 @@ def shown_profiles(profiles, steps=None):
         if missing:
             raise SystemExit(f"no such step: {', '.join(missing)} (have: {', '.join(profiles)})")
     else:
-        step8 = [n for n, pr in profiles.items() if pr.get("heads_path")]
-        names = ([step8[-1]] if step8 else []) + [n for n in ("classic",) if n in profiles]
+        names = [n for n, pr in profiles.items() if pr.get("shown")]      # the profiles marked "shown": true
+        if not names:
+            step8 = [n for n, pr in profiles.items() if pr.get("heads_path")]
+            names = ([step8[-1]] if step8 else []) + [n for n in ("classic",) if n in profiles]
     return {n: profiles[n] for n in names} or profiles
 
 

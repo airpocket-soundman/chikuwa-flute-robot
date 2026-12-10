@@ -181,7 +181,7 @@ static void draw_button(int i) {
   if (i == B_CAL && !need_cal) cv.drawRoundRect(r.x, r.y, r.w, r.h, 16, LINE);
   cv.setTextColor(tc);
   bool holding = (int32_t)(millis() - stop_hold_until) < 0;
-  const char *label[] = {pg.phase == page::RECORD ? "録音終了" : "録音", "練習：もう一度", "キャリブレーション",
+  const char *label[] = {pg.phase == page::RECORD ? "聞き取り終了" : "お手本聞き取り", "演奏", "キャリブレーション",
                          holding ? "止めています" : "止める"};
   const char *sub[] = {pg.phase == page::RECORD ? "吹き終わったら（吹きません）" : "口笛を聞かせる",
                        pg.phase == page::READY ? "覚えた曲を吹く" : "同じ曲をもう一度",
@@ -265,7 +265,7 @@ static void draw_graph() {
   for (auto v : pg.heard) if (v != page::NO_VALUE) { lo = std::min<int>(lo, v); hi = std::max<int>(hi, v); }
   if (lo > hi) {
     cv.setFont(&fonts::lgfxJapanGothic_20);
-    cv.drawString("まだ楽譜がありません。録音するか、お手本を選んでください", px, py + ph / 2 - 10);
+    cv.drawString("まだ楽譜がありません。お手本を聞かせるか、お手本を選んでください", px, py + ph / 2 - 10);
     return;
   }
   int pad = std::max(50, (hi - lo) / 12); lo -= pad; hi += pad;

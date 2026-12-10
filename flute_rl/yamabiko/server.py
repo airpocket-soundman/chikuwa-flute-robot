@@ -622,7 +622,12 @@ class Server:
         home_cents = float(np.median(home))
         top = [h for h, p in zip(heard, phase) if p == "out_end" and h is not None]
         sweep = [h for h, p in zip(heard, phase) if p in ("out", "in") and h is not None]
-        twin_home = float(runtime_for(dict(np.load(req["runtime"]))).cents_at(0.0)) if req.get("runtime") else home_cents
+        twin_home = home_cents
+        if req.get("runtime"):
+            try:
+                twin_home = float(runtime_for(dict(np.load(req["runtime"]))).cents_at(0.0))
+            except (TypeError, KeyError):              # a sound-only step's runtime holds no twin: no shift
+                pass
         return {"heard": [None if h is None else round(h, 1) for h in heard], "phase": phase,
                 "home_cents": home_cents, "top_cents": float(np.median(top)) if top else None,
                 "sweep_max_cents": float(np.percentile(sweep, 98)) if sweep else None,

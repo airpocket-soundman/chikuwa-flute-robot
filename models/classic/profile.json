@@ -31,5 +31,6 @@
     "valve_lead": 3,
     "valve_gate": 0.098,
     "valve_wait_steps": 25
-  }
+  },
+  "shown": true
 }
