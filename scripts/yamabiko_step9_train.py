@@ -96,6 +96,20 @@ class Step9:
         self.soft_valve = bool(self.profile.get("soft_valve"))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in PARTS}
 
+    def reset(self, names, seed):
+        """Research B: the parts named back to their state before any learning (every layer drawn afresh as
+        PyTorch initialises it), the rest as they are; ``drift`` is then measured from the reset weights."""
+        torch.manual_seed(seed)
+        modules = {"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
+                   "actuator": self.actuator, "valve": self.valve}
+        for name in names:
+            n = 0
+            for m in modules[name].modules():
+                if m is not modules[name] and hasattr(m, "reset_parameters"):
+                    m.reset_parameters(); n += 1
+            print(f"reset {name}: {n} layers drawn afresh", flush=True)
+            self.start[name] = [q.detach().clone() for q in self.part(name)]
+
     def part(self, name):
         return list({"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
                      "actuator": self.actuator, "valve": self.valve}[name].parameters())
@@ -272,6 +286,8 @@ def main():
     ap.add_argument("--twin", default="runs/real/twin_y1f80_04.json")
     ap.add_argument("--data", default="runs/e2e8/data40.pt", help="cache of the ear's codes (yamabiko_step8_e2e.py)")
     ap.add_argument("--parts", default=",".join(PARTS))
+    ap.add_argument("--reset", default="", help="research B: these parts drawn afresh before training (comma-separated)")
+    ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
     ap.add_argument("--memory-weight", type=float, default=0.0)
@@ -310,10 +326,15 @@ def main():
                 "real": model.score(data["real_test"], args.spread, args.eval_chunk, args.truncate)}
 
     parts = [p for p in args.parts.split(",") if p]
+    resets = [p for p in args.reset.split(",") if p]
+    if resets:
+        model.reset(resets, args.seed + 100)
     params = model.parameters(parts)
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
-    opt = torch.optim.Adam(params, lr=args.lr)
+    fresh = [q for p in resets if p in parts for q in model.part(p)]
+    rest = [q for q in params if all(q is not f for f in fresh)]
+    opt = torch.optim.Adam([g for g in ({"params": rest, "lr": args.lr}, {"params": fresh, "lr": args.reset_lr}) if g["params"]])
     gen = torch.Generator(dev).manual_seed(args.seed)
     rng = np.random.default_rng(args.seed + 1)
     value = lambda s: s["synthetic"]["hit"] + s["real"]["hit"]  # noqa: E731
