@@ -65,23 +65,33 @@ class Audio:
         self.gaps = 0
 
     def add(self, first: int, samples: np.ndarray) -> None:
-        if self.base is not None and first < self.end - len(samples):
-            self.reset()      # the index went back: the stream was restarted
+        n = len(samples)
+        if n == 0:
+            return            # nothing to keep (an empty piece must not move the end on its own)
+        if self.base is not None and (first < self.end - n or first - self.end > len(self.buf) // 2):
+            # the index went back (the stream was restarted) or jumped further ahead than the buffer could
+            # bridge: start again from this piece (2026-12-10: a jump left `end` past the buffer and the next
+            # piece's shift copied nothing, "could not broadcast ... (0,) into (7200000,)", the server died)
+            self.reset()
         if self.base is None:
             self.base = first
             self.end = first
         if first > self.end:
             self.gaps += 1
-        i0, i1 = first - self.base, first - self.base + len(samples)
-        if i1 > len(self.buf):  # full: drop the oldest half
-            keep = len(self.buf) // 2
-            shift = (self.end - self.base) - keep
+        i0, i1 = first - self.base, first - self.base + n
+        if i1 > len(self.buf):  # full: keep the newest half, this piece included
+            half = len(self.buf) // 2
+            shift = i1 - half
+            keep = min(max(0, (self.end - self.base) - shift), half)
             self.buf[:keep] = self.buf[shift:shift + keep]
+            self.buf[keep:] = 0   # what follows is a gap until written (the stream is kept with zeros there)
             self.base += shift
-            i0, i1 = first - self.base, first - self.base + len(samples)
+            i0, i1 = first - self.base, first - self.base + n
         if i0 >= 0:
             self.buf[i0:i1] = samples
-        self.end = max(self.end, first + len(samples))
+        else:                 # older than the buffer: keep the part that still fits
+            self.buf[:i1] = samples[-i0:]
+        self.end = max(self.end, first + n)
 
     def latest(self, n: int) -> np.ndarray:
         """The newest n samples as floats in [-1, 1)."""
