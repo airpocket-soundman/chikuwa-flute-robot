@@ -25,7 +25,7 @@ def _hz(cents):
     return 440.0 * 2 ** (cents / 1200)
 
 
-def phrase(rng: np.random.Generator, seconds: float = 3.0):
+def phrase(rng: np.random.Generator, seconds: float = 3.0, detail: bool = False):
     """(samples float32 in [-1, 1), cents per frame (NaN off), state per frame int8)."""
     n = int(seconds * SR)
     f0 = np.full(n, np.nan)          # instantaneous pitch in cents
@@ -95,6 +95,8 @@ def phrase(rng: np.random.Generator, seconds: float = 3.0):
             state[i] = 0
         else:
             state[i] = -1
+    if detail:      # the truth per sample too: the pitch (cents, NaN off) and the tone's level re the loudest (0..1)
+        return x.astype(np.float32), cents_out, state, pitch, env / max(float(env.max()), 1e-9)
     return x.astype(np.float32), cents_out, state
 
 
