@@ -39,7 +39,8 @@ WHISTLE = {"max_gap_steps": 2}
 
 
 def remote_path(profile, key):
-    return f"{UNOQ_ROOT}/models/{pathlib.Path(profile[key]).parent.name}/{pathlib.Path(profile[key]).name}"
+    path = pathlib.Path(profile[key]).resolve()                  # models/<step>/... (the graph is in onnx/)
+    return f"{UNOQ_ROOT}/{path.relative_to(ROOT).as_posix()}"
 
 
 def stretches(folders, holdout, crops, seconds):
@@ -67,11 +68,11 @@ def stretches(folders, holdout, crops, seconds):
     return out
 
 
-def settled(c, v):
+def settled(c, v, k=1):
     keep = np.zeros(len(c), bool); run = 0
     for i in range(len(c)):
         run = run + 1 if v[i] else 0
-        keep[i] = run > 30 and abs(c[i] - c[max(0, i - 15)]) < 50
+        keep[i] = run > 30 // k and abs(c[i] - c[max(0, i - -(-15 // k))]) < 50
     return keep
 
 
@@ -84,15 +85,17 @@ def fetch(path, into):
 def measure(npz, ref_c, ref_v, shift, end_should):
     d = np.load(npz)
     h, v = d["0/heard"][0], d["0/valid"][0].astype(bool)
+    k = max(1, int(round(len(d["0/pcm"]) / float(d["sr"]) / len(h) / .01)))   # the play's tick in 10 ms steps
+    ref_c, ref_v = ref_c[::k], ref_v[::k]                # the score at the play's ticks (a tick-20 step: every 2nd)
     n = min(len(h), len(ref_c))
-    keep = settled(ref_c, ref_v)[:n] & v[:n]
+    keep = settled(ref_c, ref_v, k)[:n] & v[:n]
     if keep.sum() < 10:
         return {"hit": None, "hit_in_key": None, "steps": int(len(h))}
     err = h[:n][keep] - (ref_c[:n][keep] + shift)
     return {"hit": round(float(np.mean(np.abs(err) <= 25)), 3),
             "hit_in_key": round(float(np.mean(np.abs(err - np.median(err)) <= 25)), 3),
             "mae_in_key": round(float(np.abs(err - np.median(err)).mean()), 1),
-            "end_s": round((len(h) - end_should) / 100, 2), "steps": int(len(h))}
+            "end_s": round((len(h) * k - end_should) / 100, 2), "steps": int(len(h))}
 
 
 def main():
@@ -117,7 +120,10 @@ def main():
         step8 = bool(p.get("heads_path"))
         keys = ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice", "graph") if step8             else ("ear_runtime", "runtime", "valve_runtime")
         paths = {k: remote_path(p, k + "_path") for k in keys if p.get(k + "_path")}
-        tune = rig.call("tune", timeout=60, runtime=paths["runtime"], fan=p.get("fan", .8), ear="nn",
+        if p.get("valve_us"):                        # the valve's open / closed pulse, as the play page sets it (the
+            rig.call("valve_positions", open=int(p["valve_us"][0]), closed=int(p["valve_us"][1]), move_ms=20)   # MCU forgets on reset)
+        tune = rig.call("tune", timeout=60, runtime=None if p.get("sound_only") else paths["runtime"],   # no twin in a sound-only step
+                         fan=p.get("fan", .8), ear="nn",
                         ear_runtime=paths["ear_runtime"])
         shift = float(tune["shift_cents"]) if p.get("shift", True) is not False else 0.0   # see the profile
         cfg = MemoryConfig(low=p.get("low_cents", -10.0), high=p.get("high_cents", 1200.0))
