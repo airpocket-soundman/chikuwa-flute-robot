@@ -139,7 +139,7 @@ class Server:
         if st is not None:
             # applied_pwm is the firmware's own sign: -pwm when flip is on
             out.update({"mcu_ms": st.ms, "applied_pwm": st.pwm / 1000, "isense_mv": st.isense_mv,
-                        "isense_peak_mv": st.isense_peak_mv, "fan_rpm": st.fan_rpm, "fan_resends": self.link.fan_resends, "button_count": st.buttons,
+                        "isense_peak_mv": st.isense_peak_mv, "fan_rpm": st.fan_rpm, "fan_resends": self.link.fan_resends, "status_bad": getattr(self.link, "status_bad", 0), "audio_bad": getattr(self.link, "audio_bad", 0), "button_count": st.buttons,
                         "button_held": bool(st.flags & FLAG_BUTTON), "valve_open": bool(st.flags & FLAG_VALVE),
                         "fan_switch": bool(st.flags & FLAG_FAN), "fw_timeout": bool(st.flags & FLAG_TIMEOUT),
                         "servo_answering": not st.flags & FLAG_SERVO_SILENT, "servo_pos": st.servo_pos,

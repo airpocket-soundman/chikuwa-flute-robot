@@ -19,7 +19,7 @@ import os
 import select
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -137,6 +137,10 @@ class Link:
         self.bad = 0
         self.audio = Audio()
         self.status: Status | None = None
+        self.status_bad = 0                     # status packets dropped as corrupt (see _take_status)
+        self.audio_bad, self._au_rejects = 0, 0  # audio pieces dropped as corrupt (see _take_audio)
+        self._btn_stable: int | None = None     # the board button's press count, once confirmed
+        self._btn_cand, self._btn_n, self._st_rejects = None, 0, 0
         self.texts: list[str] = []
         self.panel_events: list[bytes] = []     # what the touch panel asked for ('U' packets)
         self.fan_wanted = (False, 0.0)          # the fan as last asked for (``fan``)
@@ -251,13 +255,60 @@ class Link:
             typ, payload = p
             if typ == "A":
                 _, first = struct.unpack_from("<HI", payload)
-                self.audio.add(first, np.frombuffer(payload[6:], np.int16))
+                self._take_audio(first, np.frombuffer(payload[6:], np.int16))
             elif typ == "Y" and len(payload) == STATUS.size:
-                self.status = Status(*STATUS.unpack(payload), t)
+                self._take_status(Status(*STATUS.unpack(payload), t))
             elif typ == "T":
                 self.texts.append(payload.decode(errors="replace"))
             elif typ == "U":
                 self.panel_events.append(payload)
+
+    def _take_audio(self, first: int, samples: np.ndarray) -> None:
+        """Keep an audio piece unless its sample index is far from where the stream is (a corrupt piece that got
+        through the checksum: its index had jumped by millions and the stream was thrown away with it).  A new
+        stream (after 'S' the firmware counts from 0) is taken at once; after 50 pieces in a row far from the
+        stream it is taken as restarted as well."""
+        a = self.audio
+        if a.base is not None and abs(first - a.end) > SR and first >= SR and self._au_rejects < 50:
+            # (an index within the first second is a new stream, after 'S': taken at once, Audio.add restarts)
+            self._au_rejects += 1
+            self.audio_bad += 1
+            return
+        self._au_rejects = 0
+        a.add(first, samples)
+
+    BUTTON_CONFIRM = 3      # status packets (10 ms apart) in a row that must show a new press count
+
+    def _take_status(self, st: Status) -> None:
+        """Keep a status packet unless it is a corrupt one that got through the one-byte checksum.
+
+        2026-12-10: with the link dropping ~1000 bytes a second, now and then a corrupt 'Y' packet passed the
+        checksum with another press count, and the server and the page took it for the board button: a
+        recording stopped in the middle of the whistle ("step8 stopped by the board button", 12 times in a
+        quarter of an hour).  A status whose MCU clock does not follow the last one's is dropped (after 50 in a
+        row the clock is taken as restarted), and a new press count counts only once it came BUTTON_CONFIRM
+        times in a row (a real press stays; a press arrives 30 ms later)."""
+        last = self.status
+        if last is not None:
+            dt_ms = (st.t_rx - last.t_rx) * 1000.0
+            if not (0 <= st.ms - last.ms <= dt_ms + 250.0) and self._st_rejects < 50:
+                self._st_rejects += 1
+                self.status_bad += 1
+                return
+        self._st_rejects = 0
+        if self._btn_stable is None:
+            self._btn_stable = st.buttons
+        elif st.buttons == self._btn_stable:
+            self._btn_cand, self._btn_n = None, 0
+        elif st.buttons == self._btn_cand:
+            self._btn_n += 1
+            if self._btn_n >= self.BUTTON_CONFIRM:
+                self._btn_stable, self._btn_cand, self._btn_n = st.buttons, None, 0
+        else:
+            self._btn_cand, self._btn_n = st.buttons, 1
+        if st.buttons != self._btn_stable:
+            st = replace(st, buttons=self._btn_stable)
+        self.status = st
 
     def drain(self, seconds: float) -> None:
         until = time.monotonic() + seconds
