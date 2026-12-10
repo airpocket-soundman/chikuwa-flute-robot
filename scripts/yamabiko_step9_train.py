@@ -219,7 +219,7 @@ class Step9:
                 (cents, vlog, target, voice, mask), stats)
 
     def score(self, items, spread, chunk, truncate):
-        hits, keyed, maes, voiced = [], [], [], []
+        hits, keyed, maes, voiced, heard_hits = [], [], [], [], []
         with torch.no_grad():
             for i in range(0, len(items), chunk):
                 part = items[i:i + chunk]
@@ -233,12 +233,15 @@ class Step9:
                         continue
                     e = err[b][k]
                     hits.append(float((e.abs() <= 25).float().mean()))
+                    ka = k & (air[b] >= .5)                 # only where the air flows: what the simulator scores
+                    heard_hits.append(float(((err[b][ka]).abs() <= 25).float().mean()) if ka.sum() >= 10 else float("nan"))
                     keyed.append(float(((e - e.median()).abs() <= 25).float().mean()))
                     maes.append(float(e.abs().mean()))
                     ins = inside[b]
                     voiced.append(float(((air[b][ins] >= .5) == ref_v[b][ins]).float().mean()))
         return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
-                "air_follows_score": float(np.mean(voiced)), "songs": len(hits)}
+                "air_follows_score": float(np.mean(voiced)), "hit_sounding": float(np.nanmean(heard_hits)),
+                "sounding_share": float(np.mean([0.0 if np.isnan(h) else 1.0 for h in heard_hits])), "songs": len(hits)}
 
     def state(self):
         return {"memory": {k: v.detach().clone() for k, v in self.recall.state_dict().items()},
@@ -287,6 +290,9 @@ def main():
     ap.add_argument("--data", default="runs/e2e8/data40.pt", help="cache of the ear's codes (yamabiko_step8_e2e.py)")
     ap.add_argument("--parts", default=",".join(PARTS))
     ap.add_argument("--reset", default="", help="research B: these parts drawn afresh before training (comma-separated)")
+    ap.add_argument("--part-lr", default=None,
+                    help="learning rates of parts, e.g. memory=1e-4,key=1e-4 (Adam moves every weight by about its rate "
+                         "per step whatever the gradient's size: a part with large weights hardly moves at the others' rate)")
     ap.add_argument("--init", default=None, help="an earlier run's .pt to carry on from")
     ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
@@ -336,9 +342,14 @@ def main():
     params = model.parameters(parts)
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
-    fresh = [q for p in resets if p in parts for q in model.part(p)]
-    rest = [q for q in params if all(q is not f for f in fresh)]
-    opt = torch.optim.Adam([g for g in ({"params": rest, "lr": args.lr}, {"params": fresh, "lr": args.reset_lr}) if g["params"]])
+    rates = {p: args.lr for p in parts}              # every part's learning rate: --lr, --part-lr's, --reset-lr
+    for item in (args.part_lr or "").split(","):
+        if item.strip():
+            name, value = item.split("=")
+            rates[name.strip()] = float(value)
+    rates.update({p: args.reset_lr for p in resets if p in parts})
+    print(f"learning rates: {rates}", flush=True)
+    opt = torch.optim.Adam([{"params": model.part(p), "lr": rates[p]} for p in parts])
     gen = torch.Generator(dev).manual_seed(args.seed)
     rng = np.random.default_rng(args.seed + 1)
     value = lambda s: s["synthetic"]["hit"] + s["real"]["hit"]  # noqa: E731
