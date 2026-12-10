@@ -173,6 +173,8 @@ class Step9:
         prev = torch.zeros(B, device=device, dtype=dtype)
         song = actuator.empty_song(B, T, device, dtype) if actuator.config.prev_play else None
         n_keep, n_in = keep.sum().clamp_min(1), inside.sum().clamp_min(1)
+        onset_weight = float(getattr(self.args, "onset_weight", 0.0) or 0.0)
+        n_onset = (ref_v & ~keep).sum().clamp_min(1)
         pitch_all, air_all, w_pitch, w_air = [], [], [], []
         stats = {"play": 0.0, "voice": 0.0}
 
@@ -183,6 +185,10 @@ class Step9:
                 k = keep[:, t0:t1]
                 lp = F.smooth_l1_loss(pw[k] / 100, ref_c[:, t0:t1][k] / 100, beta=.25, reduction="sum") / n_keep
                 loss = lp
+                if onset_weight:                        # the notes' beginnings too (not yet settled): how the
+                    o = ref_v[:, t0:t1] & ~k                # flute arrives at a note is what the rests' pitch is for
+                    loss = loss + onset_weight * F.smooth_l1_loss(pw[o] / 100, ref_c[:, t0:t1][o] / 100, beta=.25,
+                                                                  reduction="sum") / n_onset
                 if voice_weight:
                     i = inside[:, t0:t1]
                     lv = F.binary_cross_entropy(aw[i].clamp(1e-5, 1 - 1e-5), ref_v[:, t0:t1][i].to(dtype), reduction="sum") / n_in
@@ -298,6 +304,8 @@ def main():
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
     ap.add_argument("--memory-weight", type=float, default=0.0)
+    ap.add_argument("--onset-weight", type=float, default=0.0,
+                    help="the pitch loss on the notes' unsettled beginnings too, at this weight (the hold's signal)")
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--batch", type=int, default=32)

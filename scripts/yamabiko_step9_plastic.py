@@ -186,6 +186,7 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-5, help="the other parts' learning rate")
     ap.add_argument("--hearing-grad", action="store_true")
     ap.add_argument("--voice-weight", type=float, default=.3)
+    ap.add_argument("--onset-weight", type=float, default=0.0, help="as yamabiko_step9_train.py")
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--batch", type=int, default=32)
