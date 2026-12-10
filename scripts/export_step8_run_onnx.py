@@ -225,7 +225,16 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     p = sl("write/gen/g", GD, GD + 1, 1, "write/p")
     G_l = g.n("Add", [Gk, g.n("Mul", [gate, sl("write/gen/g", 0, GD, 1, "write/gcode")], "a_g", "write/a_g")], "G_listen", "write/G_plus")
     A_l = g.n("Add", [Ak, gate], "A_listen", "write/A_plus")
-    la = g.n("Log", [g.n("Max", [gate, c("write/tiny", [[1e-12]])], "gate_f", "write/gate_floor")], "log_a", "write/log_a")
+    # log a as the log-sigmoid of the clipped logit, floored at log 1e-12 as score_memory.listen: through Sigmoid
+    # then Log, onnxruntime's sigmoid gives ~0 below about -18 and the extremes (hi, lo) took the floor instead
+    # (step8e1's decoder read them: its key 6.5 cent off the NumPy step8's)
+    neg = g.n("Neg", ["gate_c"], "gate_neg", "write/gate_neg")
+    softplus = g.n("Add", [g.n("Relu", [neg], "gate_sp_r", "write/sp_relu"),
+                           g.n("Log", [g.n("Add", [c("write/one_f", 1.0), g.n("Exp", [g.n("Neg", [g.n("Abs", [neg], "gate_sp_a", "write/sp_abs")],
+                                                                                         "gate_sp_na", "write/sp_neg_abs")], "gate_sp_e", "write/sp_exp")],
+                                               "gate_sp_1", "write/sp_one_plus")], "gate_sp_l", "write/sp_log")], "gate_sp", "write/softplus")
+    log_room = g.n("Log", [g.n("Max", [room, c("write/tiny", [[1e-12]])], "room_f", "write/room_floor")], "log_room", "write/log_room")
+    la = g.n("Max", [g.n("Sub", [log_room, softplus], "log_a0", "write/log_a0"), c("write/log_tiny", [[math.log(1e-12)]])], "log_a", "write/log_a")
 
     def logaddexp(a, b, name):
         m = g.n("Max", [a, b], f"{name}_m", f"write/{name}_max")

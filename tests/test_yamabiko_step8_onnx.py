@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("onnxruntime")
 from flute_rl.yamabiko.profiles import load_profiles  # noqa: E402
 
-KNOWN = {"step8e1": "the E2E export: graph and NumPy differ in the key by about 6.5 cent (to be fixed in step9)"}
+KNOWN = {}
 GRAPHS = [pytest.param(name, marks=pytest.mark.xfail(reason=KNOWN[name], strict=True)) if name in KNOWN else name
           for name, p in load_profiles().items() if p.get("graph_path")]
 pytestmark = pytest.mark.skipif(not GRAPHS, reason="no step with a graph (models/*/profile.json \"graph\")")
