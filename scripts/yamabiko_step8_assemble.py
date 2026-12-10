@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--actuator", default=None, help="NNTwinPerformer checkpoint (.pt); default: the base's runtime")
     ap.add_argument("--valve", default=None, help="ValveNN checkpoint (.pt); default: the base's runtime")
     ap.add_argument("--memory-runtime", default=None, help="a memory runtime .npz; default: the base's")
+    ap.add_argument("--ear-runtime", default=None, help="an ear runtime .npz; default: the base's")
+    ap.add_argument("--heads", default=None, help="the end and conductor heads' .npz; default: the base's")
     ap.add_argument("--twin", default="runs/real/twin_y1f80_04.json", help="the twin the parts were trained around")
     ap.add_argument("--twin-runtime", default="runs/real/twin_y1f80_04_runtime.npz",
                     help="the simulator's rigs' twin, copied beside (the networks never read it)")
@@ -69,6 +71,11 @@ def main():
         (dst / prof["valve_runtime"]).unlink(missing_ok=True)
         np.savez(dst / name, **export_valve(valve))
         prof["valve_runtime"] = name
+    for key, given in (("ear_runtime", args.ear_runtime), ("heads", args.heads)):
+        if given:
+            (dst / prof[key]).unlink(missing_ok=True)
+            shutil.copy(given, dst / pathlib.Path(given).name)
+            prof[key] = pathlib.Path(given).name
     if args.memory_runtime:
         (dst / prof["memory_runtime"]).unlink(missing_ok=True)
         shutil.copy(args.memory_runtime, dst / pathlib.Path(args.memory_runtime).name)
