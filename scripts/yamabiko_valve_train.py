@@ -132,6 +132,9 @@ def main():
     ap.add_argument("--song-steps", type=int, default=400)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--chatter", type=float, default=.05, help="cost of the mean |change| of the valve command")
+    ap.add_argument("--rest-weight", type=float, default=0.0,
+                    help="extra weight of the loss in the score's rests of --rest-steps or less (between two notes)")
+    ap.add_argument("--rest-steps", type=int, default=20, help="in 10 ms steps")
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--spread", type=float, default=.12)
     ap.add_argument("--seed", type=int, default=20261123)
@@ -237,7 +240,16 @@ def main():
         else:
             want = (voice & ((emitted - cents).abs() < args.tol)).to(air.dtype)
         d = -(-plant.config.valve_delay_steps // TICK)     # the air's delay in ticks
-        loss = (F.binary_cross_entropy(air[:, d:].clamp(1e-5, 1 - 1e-5), want[:, d:])
+        weight = None
+        if args.rest_weight:                                # the score's short rests count more: tonguing
+            vb = voice.cpu().numpy().astype(bool); wb = np.ones(vb.shape, np.float32)
+            for i in range(vb.shape[0]):
+                edges = np.diff(np.r_[0, (~vb[i]).astype(int), 0])
+                for a0, b0 in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+                    if a0 > 0 and b0 < vb.shape[1] and (b0 - a0) * TICK <= args.rest_steps:
+                        wb[i, a0:b0] += args.rest_weight
+            weight = torch.as_tensor(wb, device=air.device)[:, d:]
+        loss = (F.binary_cross_entropy(air[:, d:].clamp(1e-5, 1 - 1e-5), want[:, d:], weight=weight)
                 + args.chatter * (cmd[:, 1:] - cmd[:, :-1]).abs().mean())
         optimizer.zero_grad(set_to_none=True); loss.backward()
         torch.nn.utils.clip_grad_norm_(valve.parameters(), 1.0); optimizer.step(); schedule.step()
