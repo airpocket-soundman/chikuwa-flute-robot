@@ -10,10 +10,13 @@ the tests and the deployment of the wide ear be built.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 SR, HOP, FRAME = 16000, 160, 320
 LOW_HZ, HIGH_HZ = 500.0, 3800.0
+SHARP = os.environ.get("YAMABIKO_REFERENCE") == "1"   # labels exact at the notes' edges (see whistle.REFERENCE)
 QUIET_DB = -58.0       # frames under this level are "not sounding", as scripts/yamabiko_ear_data.py labels
 
 
@@ -80,6 +83,7 @@ def phrase(rng: np.random.Generator, seconds: float = 3.0, detail: bool = False)
     x = env * tone + blowing * (10 ** (rng.uniform(-28, -10) / 20) * band + 10 ** (rng.uniform(-40, -22) / 20) * hiss)
     x = x / (np.abs(x).max() + 1e-9) * 10 ** (rng.uniform(-40, -3) / 20)
     # labels: the causal frame ending at every hop, pitch at its centre
+    top = max(float(env.max()), 1e-9)
     ends = np.arange(FRAME, n + 1, HOP)
     cents_out = np.full(len(ends), np.nan, np.float32)
     state = np.zeros(len(ends), np.int8)
@@ -88,6 +92,11 @@ def phrase(rng: np.random.Generator, seconds: float = 3.0, detail: bool = False)
         seg = x[e - FRAME:e]
         if 20 * np.log10(np.sqrt(np.mean(seg * seg)) + 1e-12) < QUIET_DB:   # as the rig's labels: too quiet
             state[i] = 0
+        elif SHARP:                 # the frame's centre decides: no "unsure" at a note's edges
+            mid = e - FRAME // 2
+            if env[mid - 80:mid + 80].mean() > .1 * top and np.isfinite(pitch[mid]):
+                state[i] = 1
+                cents_out[i] = pitch[mid]
         elif w.min() > .5 and np.isfinite(pitch[e - FRAME:e]).all():
             state[i] = 1
             cents_out[i] = pitch[e - FRAME // 2]

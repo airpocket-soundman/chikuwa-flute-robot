@@ -22,13 +22,17 @@ def web():
 
 
 PROFILES = load_profiles()
-STEP8 = [n for n, p in PROFILES.items() if p.get("heads_path")]
+MARKED = any(p.get("shown") for p in PROFILES.values())       # profiles marked "shown" are what the page offers
+STEP8 = [n for n, p in PROFILES.items() if p.get("heads_path") and (p.get("shown") or not MARKED)]
 pytestmark = pytest.mark.skipif(not STEP8 or "classic" not in PROFILES, reason="no step8 or classic in models/")
 
 
 def test_shown_profiles_is_the_newest_step8_and_classic():
     m = web()
-    assert list(m.shown_profiles(PROFILES)) == [STEP8[-1], "classic"]
+    if MARKED:
+        assert list(m.shown_profiles(PROFILES)) == [n for n, p in PROFILES.items() if p.get("shown")]
+    else:
+        assert list(m.shown_profiles(PROFILES)) == [STEP8[-1], "classic"]
     assert m.shown_profiles(PROFILES, "all") == PROFILES
     assert list(m.shown_profiles(PROFILES, f"classic,{STEP8[-1]}")) == ["classic", STEP8[-1]]
     with pytest.raises(SystemExit):

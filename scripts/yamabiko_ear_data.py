@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import os
 import pathlib
 import sys
 
@@ -74,7 +75,22 @@ def label(x):
     return 1200 * np.log2(f0 / 440.0), 1
 
 
+def build_reference(pcm):
+    """As ``build`` with the reference ear's labels (flute_rl/yamabiko/reference_ear.py): the causal 20 ms frame
+    ending at t is voiced when the reference frame centred at its centre is - nothing is "unsure"."""
+    from flute_rl.yamabiko.reference_ear import reference_track
+    track = reference_track(pcm, SR, FMIN, FMAX)
+    X, cents = [], []
+    for t in range(WIDE, len(pcm) - WIDE // 2, HOP):
+        i = (t - FRAME // 2 - 320) // HOP                         # reference frame i is centred at i * HOP + 320
+        X.append(pcm[t - FRAME:t]); cents.append(track[i] if 0 <= i < len(track) else np.nan)
+    cents = np.array(cents, np.float32)
+    return np.array(X, np.int16), cents, np.isfinite(cents).astype(np.int8)
+
+
 def build(pcm):
+    if os.environ.get("YAMABIKO_REFERENCE") == "1" and FMAX > 2000:   # the whistles (the flute's dataset is cached)
+        return build_reference(pcm)
     x = pcm.astype(np.float64) / 32768.0
     X, cents, state = [], [], []
     for t in range(WIDE, len(x) - WIDE // 2, HOP):              # t = the instant the ear decides

@@ -6,16 +6,24 @@ target range.  NumPy only, so it can run on the UNO Q as well as on the PC.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from ..pitch import yin_frame
 
 STEP_S = .01
+# YAMABIKO_REFERENCE=1 (the PC's training and evaluation, not the rig): the score comes from the reference ear
+# (reference_ear.reference_track) and clean_track only drops blips and fills lone holes - short rests stay.
+REFERENCE = os.environ.get("YAMABIKO_REFERENCE") == "1"
 
 
 def whistle_track(pcm: np.ndarray, sr: int, fmin: float = 500.0, fmax: float = 4000.0, frame: int = 640,
                   gate_db: float = -55.0, threshold: float = .2) -> np.ndarray:
     """Pitch of a recording every 10 ms, in cents re A4 (NaN where nothing whistles)."""
+    if REFERENCE and gate_db == -55.0 and threshold == .2:
+        from .reference_ear import reference_track
+        return reference_track(pcm, sr, fmin, fmax)
     x = np.asarray(pcm, np.float64)
     if x.dtype.kind in "iu" or np.abs(x).max() > 2:
         x = x / 32768.0
@@ -45,6 +53,8 @@ def _runs(mask):
 def clean_track(cents: np.ndarray, median: int = 5, min_note_steps: int = 6, max_gap_steps: int = 5) -> np.ndarray:
     """Median-smoothed, without blips shorter than ``min_note_steps`` and with gaps up to ``max_gap_steps``
     bridged (a whistle wavers and drops out for a frame or two inside one phrase)."""
+    if REFERENCE:
+        median, min_note_steps, max_gap_steps = min(median, 3), min(min_note_steps, 3), min(max_gap_steps, 1)
     c = np.array(cents, np.float64)
     voiced = np.isfinite(c)
     for a, b in _runs(~voiced):                                   # bridge short gaps inside a phrase
