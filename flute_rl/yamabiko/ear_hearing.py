@@ -43,8 +43,8 @@ class EarListenerState:
 
 
 class EarListener:
-    def __init__(self, config, ear, bank=None, level=(.03, .15), threshold=.5, low_cents=None, soft=False):
-        self.config, self.ear, self.soft = config, ear, soft
+    def __init__(self, config, ear, bank=None, level=(.03, .15), threshold=.5, low_cents=None, soft=False, grad=False):
+        self.config, self.ear, self.soft, self.grad = config, ear, soft, grad
         self.queue = max(1, config.hearing_delay_steps + config.hearing_delay_jitter + 1)
         self.bank = bank                              # torch (N,) float32 on the ear's device, or None
         self.level, self.threshold = level, threshold
@@ -76,10 +76,18 @@ class EarListener:
         cents = (w * self.centres.to(logits.device)[idx]).sum(1) / w.sum(1)
         return cents, torch.sigmoid(vlogit)
 
-    @torch.no_grad()
     def step(self, cents, sounding, params, state: EarListenerState, generator=None):
+        """``grad`` (step9, with ``soft``): the gradient flows from what is heard back through the ear (its weights
+        as they are) and the rendered sound to the pitch the flute emitted, so a network learns how what it does
+        changes what it will hear.  Otherwise nothing of it carries a gradient, as on the rig."""
+        if self.grad:
+            return self._step(cents, sounding, params, state, generator)
+        with torch.no_grad():
+            return self._step(cents, sounding, params, state, generator)
+
+    def _step(self, cents, sounding, params, state: EarListenerState, generator=None):
         device = cents.device
-        history_cents = torch.cat([state.history_cents[:, 1:], cents.detach()[:, None]], 1)
+        history_cents = torch.cat([state.history_cents[:, 1:], (cents if self.grad else cents.detach())[:, None]], 1)
         history_sounding = torch.cat([state.history_sounding[:, 1:], sounding[:, None]], 1)
         delay = (torch.zeros_like(cents, dtype=torch.long) if params.hearing_delay_steps is None
                  else params.hearing_delay_steps.clamp(0, self.queue - 1))
@@ -116,7 +124,7 @@ class EarListener:
         return heard, valid, new
 
 
-def ear_listener_factory(ear_path, bank_path=None, device="cuda", soft=False):
+def ear_listener_factory(ear_path, bank_path=None, device="cuda", soft=False, grad=False):
     """A ``physical_plant.LISTENER``: config -> EarListener with the ear of ``ear_path`` (frozen) and the
     background of ``bank_path`` (its .json gives the flute's level); ``soft``: the voicing probability."""
     import json
@@ -132,4 +140,4 @@ def ear_listener_factory(ear_path, bank_path=None, device="cuda", soft=False):
     if bank_path:
         bank = torch.tensor(np.load(bank_path), device=device)
         level = tuple(json.loads(pathlib.Path(bank_path).with_suffix(".json").read_text())["rms_open_p10_p90"])
-    return lambda config: EarListener(config, ear, bank, level, soft=soft)
+    return lambda config: EarListener(config, ear, bank, level, soft=soft, grad=grad)

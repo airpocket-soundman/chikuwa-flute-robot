@@ -1,0 +1,364 @@
+"""PC: step9 - step8r4 learnt end to end, with the gradient through every part it can reach.
+
+    python scripts/yamabiko_step9_train.py --out runs/step9/s9_01 --export step9a            # every part
+    python scripts/yamabiko_step9_train.py --out runs/step9/s9f_01 --parts memory,key,hold,actuator --export step9f
+
+The parts of step8r4 joined in PyTorch as step8 runs them (scripts/yamabiko_step8_e2e.py's ``Recall``: the memory
+written with the ear's codes, read back over the song, the key by the key network alone, the rests held by the
+gated cell; then the actuator and the valve every tick in closed loop on rigs drawn around the twin, hearing the
+flute through the ear on its rendered sound), and they learn from the play alone:
+
+* the pitch the flute gave against the rule's score of the whistle on the settled note time (what
+  ``yamabiko_step8_sim.py`` scores), and
+* whether the air flowed when the score sounds (``--voice-weight``): the valve's part of the task.  The valve's
+  0/1 stays at the hardware; it learns from the open probability the air follows.
+* ``--memory-weight``: the memory's own loss (the rule's score) added, 0 by default - with it the interface
+  between the memory and the actuator is pinned to the score's cents, without it the parts may agree on another.
+
+What carries a gradient (``--parts``): memory (the write and read networks), key, hold, actuator, valve.  With
+``--hearing-grad`` the gradient also flows from what is heard back through the ear (its weights as they are) and
+the rendered sound to the pitch the flute emitted: the actuator learns how what it does changes what it will
+hear.  The ear's own weights stay as they are here (its codes of the listened whistle are computed once; training
+the ear needs the audio and is the next step).
+
+The play is cut into windows of ``--truncate`` ticks: each window's loss is backpropagated when the window ends
+and the plant's, the networks' and the hearing's states are then cut from the graph (truncated backpropagation
+through time, docs/step8.md: through a whole song the gradient's norm reached 100-600).  The score's path from the
+memory into every window is never cut: the memory, key and hold get every window's gradient.
+
+Logged: the play loss, the hit on the batch, every part's gradient norm; at every evaluation every part's relative
+weight change since the start.  Scored on held-out whistles (synthetic and the rig's held-out takes) on fixed rigs;
+the best is kept.  ``--export NAME`` writes models/NAME/ (``--base``'s folder with the new memory, actuator and
+valve runtimes, and its ONNX graph).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts"))
+from flute_rl.yamabiko import physical_plant as pp  # noqa: E402
+from flute_rl.yamabiko.features import ticks  # noqa: E402
+from flute_rl.yamabiko.nn_performer import NNTwinPerformer  # noqa: E402
+from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig, listener_for  # noqa: E402
+from flute_rl.yamabiko.residual_numpy import export_nn, export_valve  # noqa: E402
+from flute_rl.yamabiko.score_memory import MemoryConfig, export, torch_model  # noqa: E402
+from flute_rl.yamabiko.step8 import HOMING_STEPS, LEAD_STEPS, TAIL_STEPS  # noqa: E402
+from flute_rl.yamabiko.valve_nn import ValveNN  # noqa: E402
+from yamabiko_memory_train import batch as make_batch  # noqa: E402
+from yamabiko_step8_e2e import Recall, cut, laid_out, layers_to, memory_loss, settled  # noqa: E402
+from yamabiko_twin_finetune import load_twin, repeat, rigs_around  # noqa: E402
+
+PARTS = ("memory", "key", "hold", "actuator", "valve")
+
+
+class Step9:
+    def __init__(self, args, dev):
+        self.dev, self.args = dev, args
+        base = ROOT / "models" / args.base
+        self.profile = json.loads((base / "profile.json").read_text(encoding="utf-8"))
+        arrays = dict(np.load(base / self.profile["memory_runtime"]))
+        ck = torch.load(args.memory, map_location=dev, weights_only=False)
+        memory = torch_model(MemoryConfig(**ck["config"])).to(dev)
+        memory.load_state_dict(ck["state_dict"])
+        mine = export(memory)                       # the checkpoint must be the base's memory
+        off = [k for k in mine if k in arrays and not np.allclose(mine[k], arrays[k], atol=1e-6)]
+        if off:
+            raise SystemExit(f"{args.memory} is not {args.base}'s memory: {off[:4]}")
+        self.memory_arrays = arrays
+        self.recall = Recall(memory, arrays).to(dev)
+        self.recall.fill_start = self.profile.get("start_fill") is not False
+        twin, temp_c, plant_name = load_twin(args.twin, dev)
+        self.twin = twin
+        extra = {"temp_c": temp_c} if temp_c else {}
+        extra["motor_masking"] = 0.0                # the motor's noise is in the sound
+        self.plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, soft_deadband=args.soft_deadband, **extra),
+                                              wall_gradient=True)
+        self.eval_plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **extra))
+        self.actuator = NNTwinPerformer.from_checkpoint(torch.load(args.actuator, map_location=dev, weights_only=False),
+                                                        self.eval_plant, dev)
+        self.valve = ValveNN.from_checkpoint(torch.load(args.valve, map_location=dev, weights_only=False),
+                                             self.eval_plant.config.normalize, dev)
+        self.k = self.actuator.config.tick
+        self.lead, self.tail = ticks(LEAD_STEPS, self.k), ticks(TAIL_STEPS, self.k)
+        self.run, self.back = 30 // self.k, -(-15 // self.k)
+        self.soft_voice = bool(self.profile.get("soft_voice"))
+        self.soft_valve = bool(self.profile.get("soft_valve"))
+        self.start = {p: [q.detach().clone() for q in self.part(p)] for p in PARTS}
+
+    def part(self, name):
+        return list({"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
+                     "actuator": self.actuator, "valve": self.valve}[name].parameters())
+
+    def parameters(self, parts):
+        for p in PARTS:                              # only the parts named carry a gradient
+            for q in self.part(p):
+                q.requires_grad_(p in parts)
+        return [q for p in parts for q in self.part(p)]
+
+    def grad_norms(self):
+        out = {}
+        for p in PARTS:
+            g = [q.grad for q in self.part(p) if q.grad is not None]
+            out[p] = float(torch.sqrt(sum((x.float() ** 2).sum() for x in g))) if g else 0.0
+        return out
+
+    def drift(self):
+        """Every part's weights' change since the start, relative to their size then."""
+        out = {}
+        for p in PARTS:
+            now, then = self.part(p), self.start[p]
+            d = sum(float(((a - b) ** 2).sum()) for a, b in zip(now, then))
+            n = sum(float((b ** 2).sum()) for b in then)
+            out[p] = (d / max(n, 1e-12)) ** .5
+        return out
+
+    def play(self, items, rigs, generator, plant, train=False, truncate=50, voice_weight=0.0):
+        """Play ``items`` on ``rigs``.  ``train``: every window's loss backpropagated as the window ends (the
+        score's graph kept for the next window).  Returns (pitch (B, T), ref_c, keep, air (B, T), ref_v, inside,
+        the memory's outputs)."""
+        ear, target, voice, mask = make_batch(items, self.dev)
+        n = mask.sum(1).long()
+        cents, p, raw, vlog = self.recall(ear, mask)
+        in_c, inside = laid_out(cents, n, self.lead, self.tail)
+        in_p, _ = laid_out(p, n, self.lead, self.tail)
+        in_v = (in_p >= .5) & inside
+        in_s = in_p * inside
+        ref_c, _ = laid_out(target, n, self.lead, self.tail)
+        ref_v, _ = laid_out(voice, n, self.lead, self.tail)
+        ref_v = (ref_v > .5) & inside
+        keep = settled(ref_c, ref_v, self.run, self.back)
+        a_voice = in_s if self.soft_voice else in_v            # what the actuator reads of the voice
+        v_voice = in_s if self.soft_valve else in_v            # and the valve
+        B, T = in_c.shape; device, dtype = in_c.device, in_c.dtype
+        actuator, valve, twin = self.actuator, self.valve, repeat(self.twin, B)
+        listener = listener_for(plant.config)
+        with torch.no_grad():
+            state = plant.initial_state(B, device, dtype)
+            state.position = torch.rand(B, generator=generator, device=device, dtype=dtype) * .8
+            for _ in range(HOMING_STEPS):
+                state = plant.step(state, -torch.ones(B, device=device, dtype=dtype), rigs)
+            heard_state = (listener.initial_state(B, device, dtype, generator) if hasattr(listener, "ear")
+                           else listener.initial_state(B, device, dtype))
+            estimate, fast = actuator.start(B, device, dtype, twin)
+        heard = torch.zeros(B, device=device, dtype=dtype)
+        valid = torch.zeros(B, device=device, dtype=dtype)
+        pwm = torch.zeros(B, device=device, dtype=dtype)
+        h = torch.zeros(B, valve.config.hidden, device=device, dtype=dtype)
+        queue = [torch.zeros(B, device=device, dtype=dtype) for _ in range(plant.config.valve_delay_steps)]
+        prev = torch.zeros(B, device=device, dtype=dtype)
+        song = actuator.empty_song(B, T, device, dtype) if actuator.config.prev_play else None
+        n_keep, n_in = keep.sum().clamp_min(1), inside.sum().clamp_min(1)
+        pitch_all, air_all, w_pitch, w_air = [], [], [], []
+        stats = {"play": 0.0, "voice": 0.0}
+
+        def close(t0, t1):
+            """The window [t0, t1): its loss backpropagated (train), its pitch and air kept (detached)."""
+            pw, aw = torch.stack(w_pitch, 1), torch.stack(w_air, 1)
+            if train:
+                k = keep[:, t0:t1]
+                lp = F.smooth_l1_loss(pw[k] / 100, ref_c[:, t0:t1][k] / 100, beta=.25, reduction="sum") / n_keep
+                loss = lp
+                if voice_weight:
+                    i = inside[:, t0:t1]
+                    lv = F.binary_cross_entropy(aw[i].clamp(1e-5, 1 - 1e-5), ref_v[:, t0:t1][i].to(dtype), reduction="sum") / n_in
+                    loss = loss + voice_weight * lv
+                    stats["voice"] += float(lv)
+                if loss.requires_grad:
+                    loss.backward(retain_graph=True)
+                stats["play"] += float(lp)
+            pitch_all.append(pw.detach()); air_all.append(aw.detach())
+            w_pitch.clear(); w_air.clear()
+
+        t0 = 0
+        for t in range(T):
+            if truncate and t and t % truncate == 0:
+                close(t0, t); t0 = t
+                state, estimate, heard_state = cut(state), cut(estimate), cut(heard_state)
+                fast, pwm, h, prev, heard, valid = (x.detach() for x in (fast, pwm, h, prev, heard, valid))
+                queue = [x.detach() for x in queue]
+            pwm, fast = actuator.act(actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song), fast)
+            p_open, h = valve.step(valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev), h)
+            prev = p_open
+            emit, air_sum = 0.0, 0.0
+            for _ in range(self.k):
+                queue.append(p_open); air = queue.pop(0); air_sum = air_sum + air
+                state = plant.step(state, pwm, rigs)
+                estimate = actuator.motor.step(estimate, pwm, twin)
+                emitted, sounding = plant.flute(state, (air >= .5).to(dtype), rigs)
+                heard, valid, heard_state = listener.step(emitted, sounding, rigs, heard_state, generator)
+                valid = valid.to(dtype)
+                emit = emit + emitted
+            w_pitch.append(emit / self.k); w_air.append(air_sum / self.k)
+        close(t0, T)
+        return (torch.cat(pitch_all, 1), ref_c, keep, torch.cat(air_all, 1), ref_v, inside,
+                (cents, vlog, target, voice, mask), stats)
+
+    def score(self, items, spread, chunk, truncate):
+        hits, keyed, maes, voiced = [], [], [], []
+        with torch.no_grad():
+            for i in range(0, len(items), chunk):
+                part = items[i:i + chunk]
+                rigs = rigs_around(self.twin, len(part), spread, torch.Generator(self.dev).manual_seed(7777 + i))
+                pitch, ref_c, keep, air, ref_v, inside, _, _ = self.play(part, rigs, torch.Generator(self.dev).manual_seed(i),
+                                                                        self.eval_plant, truncate=truncate)
+                err = pitch - ref_c
+                for b in range(len(part)):
+                    k = keep[b]
+                    if k.sum() < 10:
+                        continue
+                    e = err[b][k]
+                    hits.append(float((e.abs() <= 25).float().mean()))
+                    keyed.append(float(((e - e.median()).abs() <= 25).float().mean()))
+                    maes.append(float(e.abs().mean()))
+                    ins = inside[b]
+                    voiced.append(float(((air[b][ins] >= .5) == ref_v[b][ins]).float().mean()))
+        return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
+                "air_follows_score": float(np.mean(voiced)), "songs": len(hits)}
+
+    def state(self):
+        return {"memory": {k: v.detach().clone() for k, v in self.recall.state_dict().items()},
+                "actuator": {k: v.detach().clone() for k, v in self.actuator.state_dict().items()},
+                "valve": {k: v.detach().clone() for k, v in self.valve.state_dict().items()}}
+
+    def load(self, st):
+        self.recall.load_state_dict(st["memory"]); self.actuator.load_state_dict(st["actuator"])
+        self.valve.load_state_dict(st["valve"])
+
+
+def export_step(model, name, base, title):
+    """models/<name>/: ``base``'s folder with this memory, actuator and valve, and its ONNX graph."""
+    src, dst = ROOT / "models" / base, ROOT / "models" / name
+    dst.mkdir(parents=True, exist_ok=True)
+    profile = json.loads((src / "profile.json").read_text(encoding="utf-8"))
+    for key in ("ear_runtime", "heads", "twin_runtime"):
+        if profile.get(key):
+            shutil.copy(src / profile[key], dst / profile[key])
+    arrays = dict(model.memory_arrays)
+    arrays.update({k: v for k, v in export(model.recall.memory).items() if k in arrays})
+    arrays.update(layers_to(model.recall.keynet, "mem.keynet"))
+    for i in (0, 2):
+        arrays[f"mem.hold.{i}.w"] = model.recall.hold[i].weight.detach().cpu().numpy().astype(np.float32)
+        arrays[f"mem.hold.{i}.b"] = model.recall.hold[i].bias.detach().cpu().numpy().astype(np.float32)
+    names = {"memory_runtime": f"mem_{name}_runtime.npz", "runtime": f"nn_{name}_runtime.npz",
+             "valve_runtime": f"valve_{name}_runtime.npz"}
+    np.savez(dst / names["memory_runtime"], **arrays)
+    np.savez(dst / names["runtime"], **export_nn(model.actuator, model.twin, 0))
+    np.savez(dst / names["valve_runtime"], **export_valve(model.valve))
+    profile.update(name=name, title=title, doc="docs/step9.md", graph="onnx/step8_run.onnx", **names)
+    (dst / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "export_step8_run_onnx.py"), "--step", name], check=True)
+    return dst
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", default="step8r4", help="the models/ folder to start from")
+    ap.add_argument("--memory", default="runs/tick20/mem_t20_02.pt", help="the base's memory as a checkpoint")
+    ap.add_argument("--actuator", default="runs/step8r/nn_f80_t20_ear_03h.pt", help="the base's actuator (.pt)")
+    ap.add_argument("--valve", default="runs/step8r/valve_t20_ear_02h.pt", help="the base's valve (.pt)")
+    ap.add_argument("--ear", default="runs/ear/ear_08.pt", help="the base's ear (.pt): what is heard while playing")
+    ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy")
+    ap.add_argument("--twin", default="runs/real/twin_y1f80_04.json")
+    ap.add_argument("--data", default="runs/e2e8/data40.pt", help="cache of the ear's codes (yamabiko_step8_e2e.py)")
+    ap.add_argument("--parts", default=",".join(PARTS))
+    ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
+    ap.add_argument("--voice-weight", type=float, default=.3)
+    ap.add_argument("--memory-weight", type=float, default=0.0)
+    ap.add_argument("--truncate", type=int, default=50)
+    ap.add_argument("--steps", type=int, default=400)
+    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--real-share", type=float, default=.4)
+    ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--soft-deadband", type=float, default=.05)
+    ap.add_argument("--spread", type=float, default=.12)
+    ap.add_argument("--offset-spread", type=float, default=15.0)
+    ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--log-every", type=int, default=5)
+    ap.add_argument("--eval-chunk", type=int, default=16)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--export", default=None)
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--seed", type=int, default=3)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = ap.parse_args()
+    dev = args.device
+    from flute_rl.yamabiko.ear_hearing import ear_listener_factory
+    pp.LISTENER = ear_listener_factory(args.ear, args.noise_bank or None, dev, soft=True, grad=args.hearing_grad)
+    import yamabiko_twin_finetune
+    yamabiko_twin_finetune.SHIFTED["flute_offset_cents"] = args.offset_spread
+    started = time.time()
+    model = Step9(args, dev)
+    if not model.profile.get("soft_hearing"):
+        raise SystemExit(f"{args.base} does not hear with the ear's probability (soft_hearing): step9 starts from step8r4")
+    data = torch.load(args.data, weights_only=False)
+    print(f"data: {len(data['train'])} synthetic, {len(data['real_train'])} real for training; "
+          f"{len(data['test'])} + {len(data['real_test'])} held out  {time.time() - started:.0f}s", flush=True)
+
+    def evaluate():
+        return {"synthetic": model.score(data["test"], args.spread, args.eval_chunk, args.truncate),
+                "real": model.score(data["real_test"], args.spread, args.eval_chunk, args.truncate)}
+
+    parts = [p for p in args.parts.split(",") if p]
+    params = model.parameters(parts)
+    report = {"config": vars(args), "before": evaluate()}
+    print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
+    opt = torch.optim.Adam(params, lr=args.lr)
+    gen = torch.Generator(dev).manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed + 1)
+    value = lambda s: s["synthetic"]["hit"] + s["real"]["hit"]  # noqa: E731
+    best = {"value": value(report["before"]), "step": 0, **report["before"]}
+    best_state, history, log = model.state(), [], []
+    for step in range(1, args.steps + 1):
+        k = int(round(args.batch * args.real_share)) if data["real_train"] else 0
+        chosen = [data["train"][i] for i in rng.choice(len(data["train"]), args.batch - k)] + \
+                 [data["real_train"][i] for i in rng.choice(len(data["real_train"]), k)]
+        rigs = rigs_around(model.twin, args.batch, args.spread, gen)
+        opt.zero_grad(set_to_none=True)
+        pitch, ref_c, keep, air, ref_v, inside, mem, stats = model.play(chosen, rigs, gen, model.plant, train=True,
+                                                                        truncate=args.truncate, voice_weight=args.voice_weight)
+        if args.memory_weight:
+            (args.memory_weight * memory_loss(*mem)).backward()
+        del mem
+        norms = model.grad_norms()
+        torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
+        hit = (((pitch - ref_c).abs() <= 25) & keep).sum().item() / max(keep.sum().item(), 1)
+        log.append({"step": step, **stats, "hit": hit, "grad": norms})
+        if step % args.log_every == 0 or step == 1:
+            g = " ".join(f"{p}={norms[p]:.3g}" for p in PARTS)
+            print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f} hit {hit:.3f} grad {g}  "
+                  f"{time.time() - started:.0f}s", flush=True)
+        if step % args.eval_every == 0 or step == args.steps:
+            s = evaluate()
+            s["drift"] = model.drift()
+            history.append({"step": step, **s})
+            print(f"eval {step}: {s}  {time.time() - started:.0f}s", flush=True)
+            if value(s) > best["value"]:
+                best = {"value": value(s), "step": step, **s}
+                best_state = model.state()
+            out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
+            out.with_suffix(".json").write_text(json.dumps({**report, "kept": best, "history": history, "log": log}, indent=1),
+                                                encoding="utf-8")
+    model.load(best_state)
+    report.update(kept=best, history=history, log=log)
+    out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state": best_state, "report": report}, str(out) + ".pt")
+    out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    print(f"kept step {best['step']}: {best}", flush=True)
+    if args.export:
+        title = args.title or f"{args.export}: {args.base} を E2E で追加学習（{args.parts}、{out.name}）"
+        print(f"exported {export_step(model, args.export, args.base, title)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
