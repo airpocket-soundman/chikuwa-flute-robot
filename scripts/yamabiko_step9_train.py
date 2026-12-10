@@ -287,6 +287,7 @@ def main():
     ap.add_argument("--data", default="runs/e2e8/data40.pt", help="cache of the ear's codes (yamabiko_step8_e2e.py)")
     ap.add_argument("--parts", default=",".join(PARTS))
     ap.add_argument("--reset", default="", help="research B: these parts drawn afresh before training (comma-separated)")
+    ap.add_argument("--init", default=None, help="an earlier run's .pt to carry on from")
     ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
@@ -329,6 +330,9 @@ def main():
     resets = [p for p in args.reset.split(",") if p]
     if resets:
         model.reset(resets, args.seed + 100)
+    if args.init:                                   # carry on from an earlier run's kept state (drift still from the start)
+        model.load(torch.load(args.init, map_location=dev, weights_only=False)["state"])
+        print(f"from {args.init}", flush=True)
     params = model.parameters(parts)
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
