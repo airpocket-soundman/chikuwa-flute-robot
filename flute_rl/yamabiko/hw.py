@@ -15,6 +15,7 @@ arduino-router must be stopped.
 from __future__ import annotations
 
 import json
+import binascii
 import os
 import select
 import struct
@@ -28,7 +29,9 @@ from ..sim import DT, hz_to_cents
 
 SR = 16000             # stream rate of the firmware [Hz]
 CMD_SYNC = 0xA5        # first byte of every command frame to the firmware
-MAGIC = b"\xa5\x5a"
+MAGIC = b"\xa5\x5a"     # a packet with an 8-bit sum (firmware before 2026-12-10)
+MAGIC_CRC = b"\xa5\x5b" # a packet with a CRC-16 (binascii.crc_hqx, init 0xFFFF)
+CMD_SYNC_CRC = 0xA6    # a command frame with a CRC-16 (that firmware takes both)
 PITCH_FRAME = 320      # 20 ms window for the pitch heard at each step
 PITCH_FMIN, PITCH_FMAX = 300.0, 4000.0   # the first rig's home sounds 400..421 Hz
 RMS_GATE_DB = -60.0    # quieter windows count as silence (the room is about -64 dBFS)
@@ -49,6 +52,44 @@ class Status:
     servo_pos: int
     cmd_age_ms: int
     t_rx: float
+
+
+def next_packet(b):
+    """The first whole packet in ``b``: ((type, payload) or None, bytes used, bytes skipped as bad, crc?).
+    A5 5A ... sum(u8) is the old firmware's packet, A5 5B ... crc(u16) the new one's (CRC-16/CCITT-FALSE of
+    type, len and payload).  Bytes before a packet, and a packet that fails its check, count as bad."""
+    i, bad = 0, 0
+    while True:
+        j = b.find(SYNC_BYTE, i)
+        if j < 0:
+            keep = 1 if len(b) and b[-1] == 0xA5 else 0
+            return None, len(b) - keep, bad + max(0, len(b) - keep - i), False
+        bad += j - i
+        i = j
+        if len(b) < i + 5:
+            return None, i, bad, False
+        kind = b[i + 1]
+        n = b[i + 3] | (b[i + 4] << 8)
+        if kind not in (0x5A, 0x5B) or n > 4096:
+            bad += 1
+            i += 1
+            continue
+        tail = 2 if kind == 0x5B else 1
+        if len(b) < i + 5 + n + tail:
+            return None, i, bad, False
+        body = bytes(b[i + 2:i + 5 + n])
+        if kind == 0x5B:
+            ok = binascii.crc_hqx(body, 0xFFFF) == (b[i + 5 + n] | (b[i + 6 + n] << 8))
+        else:
+            ok = (sum(body) & 0xFF) == b[i + 5 + n]
+        if not ok:
+            bad += 1
+            i += 1
+            continue
+        return (chr(body[0]), body[3:]), i + 5 + n + tail, bad, kind == 0x5B
+
+
+SYNC_BYTE = bytes([0xA5])
 
 
 class Audio:
@@ -135,6 +176,7 @@ class Link:
         termios.tcflush(self.fd, termios.TCIOFLUSH)
         self.buf = bytearray()
         self.bad = 0
+        self.crc_link = False                   # the firmware sends A5 5B packets with a CRC-16 (and takes A6)
         self.audio = Audio()
         self.status: Status | None = None
         self.status_bad = 0                     # status packets dropped as corrupt (see _take_status)
@@ -153,8 +195,12 @@ class Link:
 
     # ---- commands
     def send(self, data: bytes) -> None:
-        """One command, framed for yamabiko_fw: A5, the command and its payload, their 8-bit sum."""
-        frame = bytes([CMD_SYNC]) + data + bytes([sum(data) & 0xFF])
+        """One command, framed for yamabiko_fw: A6, the command and its payload, their CRC-16 -- once the
+        firmware showed it has the CRC (its packets come as A5 5B); before that A5 ... and the 8-bit sum."""
+        if self.crc_link:
+            frame = bytes([CMD_SYNC_CRC]) + data + struct.pack("<H", binascii.crc_hqx(data, 0xFFFF))
+        else:
+            frame = bytes([CMD_SYNC]) + data + bytes([sum(data) & 0xFF])
         while frame:
             frame = frame[os.write(self.fd, frame):]
 
@@ -218,32 +264,12 @@ class Link:
 
     # ---- receiving
     def _packet(self):
-        b = self.buf
-        while True:
-            i = b.find(MAGIC)
-            if i < 0:
-                self.bad += max(0, len(b) - 1)
-                del b[:max(0, len(b) - 1)]
-                return None
-            if i:
-                self.bad += i
-                del b[:i]
-            if len(b) < 5:
-                return None
-            n = b[3] | (b[4] << 8)
-            if n > 4096:
-                self.bad += 1
-                del b[:1]
-                continue
-            if len(b) < 6 + n:
-                return None
-            if (sum(b[2:5 + n]) & 0xFF) != b[5 + n]:
-                self.bad += 1
-                del b[:1]
-                continue
-            typ, payload = chr(b[2]), bytes(b[5:5 + n])
-            del b[:6 + n]
-            return typ, payload
+        typ_payload, used, bad, crc = next_packet(self.buf)
+        self.bad += bad
+        del self.buf[:used]
+        if crc:
+            self.crc_link = True
+        return typ_payload
 
     def poll(self, timeout: float) -> None:
         """Take in everything that arrives within `timeout` seconds (returns early once something came)."""

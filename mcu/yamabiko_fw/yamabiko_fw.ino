@@ -26,7 +26,11 @@
 // and stops the fan: a crashed controller must not leave the plunger driving or the air blowing.
 //
 // Link protocol, little endian. MCU -> Linux, every packet:
-//   A5 5A type len(u16) payload[len] sum(u8)       sum = 8-bit sum of type, len and payload
+//   A5 5B type len(u16) payload[len] crc(u16)      crc = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) of
+//                                                   type, len and payload (Python: binascii.crc_hqx(b, 0xFFFF))
+//   (until 2026-12-10: A5 5A ... sum(u8), an 8-bit sum.  The link flips bit 7 of a byte now and then, and two
+//   flips cancel in a sum: a status with the press count +128 was taken for the button, an audio piece's index
+//   jumped by millions.  A CRC-16 catches any two flipped bits.)
 //   type 'A' audio:  seq(u16) first(u32, 16 kHz sample index) samples(i16 x n)
 //   type 'P' pong:   token(u32) frame48(u32) overruns(u32) max_loop_us(u32)
 //   type 'Y' status, every 10 ms:
@@ -36,7 +40,9 @@
 //                    flags: 1 button held, 2 valve open, 4 fan on, 8 command timed out (16 unused: was the
 //                    SCS0009 not answering)
 //   type 'T' text:   one line (info)
-// Linux -> MCU, every command framed as  A5 cmd payload sum(u8)   sum = 8-bit sum of cmd and payload.
+// Linux -> MCU, every command framed as  A6 cmd payload crc(u16)  crc = CRC-16 of cmd and payload, as above
+//   (the old frame  A5 cmd payload sum(u8), sum = 8-bit sum of cmd and payload, is still taken: the Linux side
+//   switches to A6 once it has seen this firmware's A5 5B packets).
 //   Bytes outside a frame and frames with a bad sum are dropped (counted as cmd_bad in INFO): unframed, one
 //   lost byte made a data byte a command (pwm 600 is 58 02, and 0x58 is 'X', which stopped the audio).
 //   'S' start streaming, 'X' stop, 'i' info, 'P' + token(u32): ping, answered at once
@@ -63,7 +69,8 @@
 
 #define LINK Serial1
 #define LINK_BAUD 921600
-#define CMD_SYNC 0xA5
+#define CMD_SYNC 0xA5        // old command frame: 8-bit sum
+#define CMD_SYNC_CRC 0xA6    // command frame with a CRC-16
 
 #define RING_FRAMES 2048          // 42.7 ms of stereo 32-bit words at 48 kHz = 16 KB
 #define DECIM 3                   // 48 kHz -> 16 kHz
@@ -424,18 +431,27 @@ static void io_setup() {
 // ---- link -------------------------------------------------------------------------
 
 static void send_packet(uint8_t type, const uint8_t *a, uint16_t na, const uint8_t *b, uint16_t nb) {
-  uint8_t head[5] = {0xA5, 0x5A, type, (uint8_t)((na + nb) & 0xFF), (uint8_t)((na + nb) >> 8)};
-  uint8_t sum = head[2] + head[3] + head[4];
-  for (uint16_t i = 0; i < na; i++) sum += a[i];
-  for (uint16_t i = 0; i < nb; i++) sum += b[i];
+  uint8_t head[5] = {0xA5, 0x5B, type, (uint8_t)((na + nb) & 0xFF), (uint8_t)((na + nb) >> 8)};
+  uint16_t crc = crc16(0xFFFF, head + 2, 3);
+  if (na) crc = crc16(crc, a, na);
+  if (nb) crc = crc16(crc, b, nb);
+  uint8_t tail[2] = {(uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8)};
   LINK.write(head, 5);
   if (na) LINK.write(a, na);
   if (nb) LINK.write(b, nb);
-  LINK.write(&sum, 1);
+  LINK.write(tail, 2);
 }
 
 static void send_text(const char *s) {
   send_packet('T', (const uint8_t *)s, strlen(s), nullptr, 0);
+}
+
+static uint16_t crc16(uint16_t crc, const uint8_t *p, uint16_t n) {   // CRC-16/CCITT-FALSE, poly 0x1021
+  while (n--) {
+    crc ^= (uint16_t)(*p++) << 8;
+    for (uint8_t k = 0; k < 8; k++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+  }
+  return crc;
 }
 
 static void send_pong() {
@@ -482,7 +498,7 @@ static void send_status(uint32_t now) {
 
 static void info() {
   char s[200];
-  snprintf(s, sizeof(s), "INFO fw yamabiko_fw clock %s cyc_per_us %lu streaming %d frames %lu overruns %lu max_loop_us %lu cmd_bad %lu",
+  snprintf(s, sizeof(s), "INFO fw yamabiko_fw link crc16 clock %s cyc_per_us %lu streaming %d frames %lu overruns %lu max_loop_us %lu cmd_bad %lu",
            clk_name, (unsigned long)cyc_per_us, streaming, (unsigned long)frames_now(),
            (unsigned long)overruns, (unsigned long)max_loop_us, (unsigned long)cmd_bad);
   send_text(s);
@@ -561,14 +577,14 @@ static void run_cmd(const uint8_t *b) {
   }
 }
 
-static uint8_t rx[8 + PANEL_CHUNK];              // sync, command, payload, sum
+static uint8_t rx[8 + PANEL_CHUNK];              // sync, command, payload, sum or crc
 static uint8_t rx_n;
 
 static void commands() {
   while (LINK.available()) {
     uint8_t c = (uint8_t)LINK.read();
     if (rx_n == 0) {
-      if (c == CMD_SYNC) rx[rx_n++] = c;
+      if (c == CMD_SYNC || c == CMD_SYNC_CRC) rx[rx_n++] = c;
       else cmd_bad++;
       continue;
     }
@@ -576,14 +592,22 @@ static void commands() {
     uint8_t need = cmd_len(rx[1]);
     if (need == 0) {                             // no command after the sync byte: hunt again
       cmd_bad++;
-      rx_n = (c == CMD_SYNC) ? 1 : 0;
+      rx_n = (c == CMD_SYNC || c == CMD_SYNC_CRC) ? 1 : 0;
       continue;
     }
-    if (rx_n < need + 2) continue;
-    uint8_t sum = 0;
-    for (uint8_t i = 1; i <= need; i++) sum += rx[i];
+    bool crc_frame = rx[0] == CMD_SYNC_CRC;
+    if (rx_n < need + (crc_frame ? 3 : 2)) continue;
     rx_n = 0;
-    if (sum == rx[need + 1]) run_cmd(rx + 1);
+    bool ok;
+    if (crc_frame) {
+      uint16_t crc = crc16(0xFFFF, rx + 1, need);
+      ok = (uint8_t)(crc & 0xFF) == rx[need + 1] && (uint8_t)(crc >> 8) == rx[need + 2];
+    } else {
+      uint8_t sum = 0;
+      for (uint8_t i = 1; i <= need; i++) sum += rx[i];
+      ok = sum == rx[need + 1];
+    }
+    if (ok) run_cmd(rx + 1);
     else cmd_bad++;
   }
 }

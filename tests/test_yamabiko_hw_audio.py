@@ -120,3 +120,68 @@ def test_a_new_stream_after_start_is_taken_at_once():
     for k in range(5):
         link._take_audio(*piece(k * 160, 160))               # the new one from 0
     assert link.audio_bad == 0 and link.audio.base == 0 and link.audio.end == 5 * 160
+
+
+# ---- the link's packets: the old 8-bit sum and the CRC-16 (firmware from 2026-12-10)
+
+import binascii  # noqa: E402
+import struct  # noqa: E402
+
+from flute_rl.yamabiko.hw import next_packet  # noqa: E402
+
+
+def crc16_fw(data):          # the firmware's loop (yamabiko_fw.ino crc16), bit by bit
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def pkt_sum(typ, payload):
+    body = bytes([ord(typ)]) + struct.pack("<H", len(payload)) + payload
+    return b"\xa5\x5a" + body + bytes([sum(body) & 0xFF])
+
+
+def pkt_crc(typ, payload):
+    body = bytes([ord(typ)]) + struct.pack("<H", len(payload)) + payload
+    return b"\xa5\x5b" + body + struct.pack("<H", crc16_fw(body))
+
+
+def test_the_firmware_crc_is_crc_hqx():
+    for data in (b"", b"Y", bytes(range(256)), b"\xa5\x5b" * 40):
+        assert crc16_fw(data) == binascii.crc_hqx(data, 0xFFFF)
+
+
+def test_both_kinds_parse_and_the_crc_kind_is_seen():
+    buf = bytearray(b"\x00\x01" + pkt_sum("Y", b"abc") + pkt_crc("A", b"\x01\x02\x03\x04"))
+    p, used, bad, crc = next_packet(buf)
+    assert p == ("Y", b"abc") and bad == 2 and not crc
+    del buf[:used]
+    p, used, bad, crc = next_packet(buf)
+    assert p == ("A", b"\x01\x02\x03\x04") and bad == 0 and crc
+    del buf[:used]
+    assert next_packet(buf)[0] is None and not buf
+
+
+def test_two_bit7_flips_pass_the_sum_but_not_the_crc():
+    payload = bytearray(b"\x10\x20\x30\x40")
+    for make in (pkt_sum, pkt_crc):
+        raw = bytearray(make("Y", bytes(payload)))
+        raw[5] ^= 0x80
+        raw[6] ^= 0x80
+        got = next_packet(raw)[0]
+        if make is pkt_sum:
+            assert got is not None          # the old check lets it through (what happened on the rig)
+        else:
+            assert got is None
+
+
+def test_a_partial_packet_waits():
+    raw = pkt_crc("A", bytes(166))
+    buf = bytearray(raw[:50])
+    p, used, bad, _ = next_packet(buf)
+    assert p is None and used == 0 and bad == 0
+    buf += raw[50:]
+    assert next_packet(buf)[0][0] == "A"
