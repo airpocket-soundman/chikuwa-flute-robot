@@ -306,6 +306,13 @@ def main():
                     help="10 ms steps per instant written (2: a memory of 20 ms steps; default: --init's, else 1)")
     ap.add_argument("--trim-keys", type=int, default=None,
                     help="with --init: keep only the first this many frequencies (the same draw, fewer of them)")
+    ap.add_argument("--arch", default="sum", choices=["sum", "tf"],
+                    help="tf: the memory as a Transformer (flute_rl/yamabiko/tf_memory.py; with --rule-key; PyTorch only)")
+    ap.add_argument("--tf", nargs=4, type=int, default=[128, 2, 2, 64], metavar=("D", "WRITE", "READ", "BLOCK"),
+                    help="--arch tf: the stream's width, the writing's and the reading's layers, the writing's block")
+    ap.add_argument("--read-sample", type=int, default=0,
+                    help="teach on this many instants of every batch, drawn anew each step (0: all; the Transformer's "
+                         "reading of every instant against every instant heard is too large for 60 s songs)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args(); dev = args.device
@@ -313,7 +320,12 @@ def main():
     config = MemoryConfig(keys=args.keys, max_hz=args.max_hz, extremes=args.extremes, value=args.value,
                           hist_bins=args.hist_bins, key_head=args.key_head, hist_fixed=args.hist_fixed)
     init = torch.load(args.init, map_location=dev, weights_only=False) if args.init else None
-    if init:
+    tf = args.arch == "tf" or bool(init and init["config"].get("arch") == "tf")
+    if tf:
+        from flute_rl.yamabiko.tf_memory import TFMemoryConfig, torch_model as tf_model
+        d, w, r, b = args.tf
+        config = TFMemoryConfig(**init["config"]) if init else TFMemoryConfig(d=d, layers=w, read_layers=r, block=b, step_s=.02)
+    elif init:
         config = MemoryConfig(**init["config"])
     if args.key_pct is not None:
         config = dataclasses.replace(config, key_pct=args.key_pct)
@@ -339,8 +351,10 @@ def main():
     print(f"data: {len(train)} songs, {sum(len(c) for c, _, _ in train) * tick / 6000:.0f} min; real {len(real_train)} songs "
           f"for training, {len(real_test)} held out; extra {len(extra_train)} / {len(extra_test)}  "
           f"{time.time() - started:.0f}s", flush=True)
-    model = torch_model(config).to(dev)
-    if init:
+    model = (tf_model(config) if tf else torch_model(config)).to(dev)
+    if init and tf:
+        model.load_state_dict(init["state_dict"])
+    elif init:
         state = dict(init["state_dict"])
         if state["freqs"].shape[0] > config.keys:                  # --trim-keys: the first ones of the same draw
             state["freqs"] = state["freqs"][:config.keys]
@@ -361,16 +375,6 @@ def main():
         chosen += [extra_train[i] for i in rng.choice(len(extra_train), e)] if e else []
         ear_b, target, voice, mask = batch(chosen, dev)
         W, G = model.write(ear_b, mask)
-        if args.rule_key:      # the pitch before the key, and the key by the rule's own sum on it (mem_18's runtime)
-            raw, vlog = model.read_raw(W, G, torch.arange(ear_b.shape[1], device=dev))
-            whistle = target - target.shifts[:, None]
-            inside = mask * ((target > config.low + 1) & (target < config.high - 1)).float()   # not where the rule clipped
-            pitch = (F.smooth_l1_loss(raw / 100, whistle / 100, beta=args.beta, reduction="none") * (1 + voice) * inside).sum() / inside.sum()
-            key = model.shift2(raw, torch.sigmoid(vlog) * mask)
-            pitch = pitch + args.rule_key * F.smooth_l1_loss(key / 100, target.shifts / 100, beta=.25)
-        else:
-            cents, vlog = model.read(W, G, torch.arange(ear_b.shape[1], device=dev))
-            pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
         vw = mask
         if args.rest_weight:                           # the silent instants with a note within rest-steps on both sides
             r = args.rest_steps
@@ -378,8 +382,24 @@ def main():
             before = torch.stack([pad[:, r - j:pad.shape[1] - r - j] for j in range(1, r + 1)]).amax(0)
             after = torch.stack([pad[:, r + j:pad.shape[1] - r + j] for j in range(1, r + 1)]).amax(0)
             vw = mask * (1 + args.rest_weight * (1 - voice) * before * after)
+        steps_read = torch.arange(ear_b.shape[1], device=dev)
+        if args.read_sample and args.read_sample < len(steps_read):
+            steps_read = torch.randperm(len(steps_read), device=dev)[:args.read_sample].sort().values
+            shifts = target.shifts
+            target, voice, mask, vw = target[:, steps_read], voice[:, steps_read], mask[:, steps_read], vw[:, steps_read]
+            target.shifts = shifts
+        if args.rule_key:      # the pitch before the key, and the key by the rule's own sum on it (mem_18's runtime)
+            raw, vlog = model.read_raw(W, G, steps_read)
+            whistle = target - target.shifts[:, None]
+            inside = mask * ((target > config.low + 1) & (target < config.high - 1)).float()   # not where the rule clipped
+            pitch = (F.smooth_l1_loss(raw / 100, whistle / 100, beta=args.beta, reduction="none") * (1 + voice) * inside).sum() / inside.sum()
+            key = model.shift2(raw, torch.sigmoid(vlog) * mask)
+            pitch = pitch + args.rule_key * F.smooth_l1_loss(key / 100, target.shifts / 100, beta=.25)
+        else:
+            cents, vlog = model.read(W, G, steps_read)
+            pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
         loss = pitch + args.voice_weight * (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * vw).sum() / mask.sum()
-        if config.key_head and args.key_loss:          # the key head, taught the rule's shift itself
+        if getattr(config, "key_head", False) and args.key_loss:          # the key head, taught the rule's shift itself
             loss = loss + args.key_loss * F.smooth_l1_loss(model.shift(G) / 100, target.shifts / 100, beta=.25)
         if args.key_aux:                              # the key: p of every heard note ~ the whistle's pitch
             p = model.gen(ear_b)[..., config.global_dim]
@@ -416,6 +436,8 @@ def main():
     out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
     torch.save(model.checkpoint(report=report), str(out) + ".pt")
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    if tf:                                             # PyTorch only so far
+        return
     arrays = export(model)
     np.savez(str(out) + "_runtime.npz", **arrays)
     # the NumPy memory must agree with torch on one song

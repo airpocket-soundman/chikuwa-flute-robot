@@ -136,10 +136,14 @@ class Recall(nn.Module):
     def forward(self, ear, mask):
         """-> (cents (B, L) as the actuator gets them, voice probability (B, L), raw pitch, voice logit)."""
         W, G = self.memory.write(ear, mask)
-        r = torch.einsum("bvk,tk->btv", W, self.memory.code(torch.arange(ear.shape[1], device=ear.device)))
-        self.hidden = self.memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))   # as read_raw;
-        out = self.memory.dec[-1](self.hidden)          # the decoder's last hidden layer kept (step9's shortcut)
-        raw, vlog = RAW_MID + RAW_HALF * out[..., 0], out[..., 1]
+        if hasattr(self.memory, "stream"):              # the Transformer memory (tf_memory): its reading stream kept
+            raw, vlog = self.memory.read_raw(W, G, torch.arange(ear.shape[1], device=ear.device))
+            self.hidden = self.memory.hidden
+        else:
+            r = torch.einsum("bvk,tk->btv", W, self.memory.code(torch.arange(ear.shape[1], device=ear.device)))
+            self.hidden = self.memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))   # as read_raw;
+            out = self.memory.dec[-1](self.hidden)      # the decoder's last hidden layer kept (step9's shortcut)
+            raw, vlog = RAW_MID + RAW_HALF * out[..., 0], out[..., 1]
         p = torch.sigmoid(vlog)
         n = mask.sum(1).long()
         shift = torch.stack([self.key(raw[b, :n[b]], p[b, :n[b]]) for b in range(len(n))])

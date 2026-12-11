@@ -88,9 +88,14 @@ class Step9:
         self.profile = json.loads((base / "profile.json").read_text(encoding="utf-8"))
         arrays = dict(np.load(base / self.profile["memory_runtime"]))
         ck = torch.load(args.memory, map_location=dev, weights_only=False)
-        memory = torch_model(MemoryConfig(**ck["config"])).to(dev)
+        self.tf = ck["config"].get("arch") == "tf"  # a Transformer memory under the base's key, hold, actuator and valve
+        if self.tf:
+            from flute_rl.yamabiko.tf_memory import TFMemoryConfig, torch_model as tf_model
+            memory = tf_model(TFMemoryConfig(**ck["config"])).to(dev)
+        else:
+            memory = torch_model(MemoryConfig(**ck["config"])).to(dev)
         memory.load_state_dict(ck["state_dict"])
-        mine = export(memory)                       # the checkpoint must be the base's memory
+        mine = {} if self.tf else export(memory)    # the checkpoint must be the base's memory
         off = [k for k in mine if k in arrays and not np.allclose(mine[k], arrays[k], atol=1e-6)]
         if off:
             raise SystemExit(f"{args.memory} is not {args.base}'s memory: {off[:4]}")
@@ -116,7 +121,7 @@ class Step9:
         self.shortcut = None
         if getattr(args, "shortcut", False):
             from yamabiko_memory_train import load_ear
-            self.shortcut = Shortcut(memory.config.hidden, load_ear(args.ear, dev).config.hidden,
+            self.shortcut = Shortcut(memory.config.d if self.tf else memory.config.hidden, load_ear(args.ear, dev).config.hidden,
                                      self.actuator.config.hidden, self.valve.config.hidden).to(dev)
         self.parts = PARTS + (("shortcut",) if self.shortcut is not None else ())
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
@@ -584,8 +589,8 @@ def main():
     torch.save({"state": best_state, "report": report}, str(out) + ".pt")
     out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"kept step {best['step']}: {best}", flush=True)
-    if args.export and model.shortcut is not None:
-        print("not exported: the shortcuts are in PyTorch only", flush=True)
+    if args.export and (model.shortcut is not None or model.tf):
+        print("not exported: the shortcuts and the Transformer memory are in PyTorch only", flush=True)
     elif args.export:
         title = args.title or f"{args.export}: {args.base} を E2E で追加学習（{args.parts}、{out.name}）"
         print(f"exported {export_step(model, args.export, args.base, title)}", flush=True)
