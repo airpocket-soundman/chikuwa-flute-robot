@@ -1,0 +1,31 @@
+{
+  "name": "step8r5",
+  "title": "step8r5: 基準の耳の楽譜で学び直した耳・記憶・演奏・弁（個別学習の統合）",
+  "ear": "nn",
+  "ear_runtime": "ear_09_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_r5_01_runtime.npz",
+  "valve_runtime": "valve_r5_e_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_r5_01hf_runtime.npz",
+  "heads": "heads_r5.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": true,
+  "start_fill": false,
+  "soft_hearing": true,
+  "soft_valve": true,
+  "graph": "onnx/step8_run.onnx"
+}

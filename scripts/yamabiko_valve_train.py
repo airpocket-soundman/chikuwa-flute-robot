@@ -135,6 +135,7 @@ def main():
     ap.add_argument("--rest-weight", type=float, default=0.0,
                     help="extra weight of the loss in the score's rests of --rest-steps or less (between two notes)")
     ap.add_argument("--rest-steps", type=int, default=20, help="in 10 ms steps")
+    ap.add_argument("--keep-last", action="store_true", help="keep the last evaluated step, not the best by the score")
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--spread", type=float, default=.12)
     ap.add_argument("--seed", type=int, default=20261123)
@@ -261,7 +262,7 @@ def main():
                         for p in ("", "whistle_")) / 2
             history.append({"step": step, **m})
             print(f"eval {step}: " + json.dumps({k: round(v, 3) for k, v in m.items()}) + f" score {score:.3f}", flush=True)
-            if best is None or score < best["score"]:
+            if best is None or score < best["score"] or args.keep_last:
                 best = {"step": step, "score": score, **m}
                 best_state = {k: v.detach().clone() for k, v in valve.state_dict().items()}
     valve.load_state_dict(best_state)
