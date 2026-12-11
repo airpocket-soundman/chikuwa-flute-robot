@@ -39,7 +39,7 @@ from flute_rl.yamabiko.nn_performer import NNTwinPerformer  # noqa: E402
 from flute_rl.yamabiko import physical_plant as pp  # noqa: E402
 from flute_rl.yamabiko.physical_plant import DifferentiableMotorFlute, PhysicalPlantConfig, listener_for  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import export_nn  # noqa: E402
-from flute_rl.yamabiko.score_memory import KEY_LEVELS, KEY_MED_SCALE, MemoryConfig, export, torch_model  # noqa: E402
+from flute_rl.yamabiko.score_memory import KEY_LEVELS, KEY_MED_SCALE, RAW_HALF, RAW_MID, MemoryConfig, export, torch_model  # noqa: E402
 from flute_rl.yamabiko.step8 import HOMING_STEPS, LEAD_STEPS, TAIL_STEPS  # noqa: E402
 from flute_rl.yamabiko.valve_nn import ValveNN  # noqa: E402
 from yamabiko_memory_train import at_tick, batch as make_batch, load_ear, make, real_items  # noqa: E402
@@ -136,7 +136,10 @@ class Recall(nn.Module):
     def forward(self, ear, mask):
         """-> (cents (B, L) as the actuator gets them, voice probability (B, L), raw pitch, voice logit)."""
         W, G = self.memory.write(ear, mask)
-        raw, vlog = self.memory.read_raw(W, G, torch.arange(ear.shape[1], device=ear.device))
+        r = torch.einsum("bvk,tk->btv", W, self.memory.code(torch.arange(ear.shape[1], device=ear.device)))
+        self.hidden = self.memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))   # as read_raw;
+        out = self.memory.dec[-1](self.hidden)          # the decoder's last hidden layer kept (step9's shortcut)
+        raw, vlog = RAW_MID + RAW_HALF * out[..., 0], out[..., 1]
         p = torch.sigmoid(vlog)
         n = mask.sum(1).long()
         shift = torch.stack([self.key(raw[b, :n[b]], p[b, :n[b]]) for b in range(len(n))])

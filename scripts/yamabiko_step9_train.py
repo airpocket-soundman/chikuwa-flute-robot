@@ -60,6 +60,25 @@ from yamabiko_step8_e2e import HOLDOUT, Recall, cut, laid_out, layers_to, memory
 from yamabiko_twin_finetune import load_twin, repeat, rigs_around  # noqa: E402
 
 PARTS = ("memory", "key", "hold", "actuator", "valve")
+AHEAD = 4            # ticks: the shortcut also gives the score's code this far ahead
+
+
+class Shortcut(torch.nn.Module):
+    """step9's shortcuts: the actuator and the valve also read, past the score's cents and the ear's pitch, what
+    those were made from - the memory's decoder's last hidden layer at this instant and ``AHEAD`` ticks on, and the
+    ear's code of the frame just heard.  Each through a layer norm and a linear layer that starts at zero, added
+    before the tanh of the reader's input layer: at the start the model is the base, the learning opens them."""
+
+    def __init__(self, score, heard, actuator, valve):
+        super().__init__()
+        self.norm_score, self.norm_heard = torch.nn.LayerNorm(score), torch.nn.LayerNorm(heard)
+        self.a = torch.nn.Linear(2 * score + heard, actuator, bias=False)
+        self.v = torch.nn.Linear(2 * score + heard, valve, bias=False)
+        torch.nn.init.zeros_(self.a.weight); torch.nn.init.zeros_(self.v.weight)
+
+    def forward(self, now, ahead, heard):
+        z = torch.cat([self.norm_score(now), self.norm_score(ahead), self.norm_heard(heard)], 1)
+        return self.a(z), self.v(z)
 
 
 class Step9:
@@ -94,14 +113,26 @@ class Step9:
         self.run, self.back = args.run_steps // self.k, -(-15 // self.k)
         self.soft_voice = bool(self.profile.get("soft_voice"))
         self.soft_valve = bool(self.profile.get("soft_valve"))
-        self.start = {p: [q.detach().clone() for q in self.part(p)] for p in PARTS}
+        self.shortcut = None
+        if getattr(args, "shortcut", False):
+            from yamabiko_memory_train import load_ear
+            self.shortcut = Shortcut(memory.config.hidden, load_ear(args.ear, dev).config.hidden,
+                                     self.actuator.config.hidden, self.valve.config.hidden).to(dev)
+        self.parts = PARTS + (("shortcut",) if self.shortcut is not None else ())
+        self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
+
+    def modules(self):
+        m = {"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
+             "actuator": self.actuator, "valve": self.valve}
+        if self.shortcut is not None:
+            m["shortcut"] = self.shortcut
+        return m
 
     def reset(self, names, seed):
         """Research B: the parts named back to their state before any learning (every layer drawn afresh as
         PyTorch initialises it), the rest as they are; ``drift`` is then measured from the reset weights."""
         torch.manual_seed(seed)
-        modules = {"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
-                   "actuator": self.actuator, "valve": self.valve}
+        modules = self.modules()
         for name in names:
             n = 0
             for m in modules[name].modules():
@@ -111,28 +142,25 @@ class Step9:
             self.start[name] = [q.detach().clone() for q in self.part(name)]
 
     def part(self, name):
-        return list({"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
-                     "actuator": self.actuator, "valve": self.valve}[name].parameters())
+        return list(self.modules()[name].parameters())
 
     def parameters(self, parts):
-        for p in PARTS:                              # only the parts named carry a gradient
+        for p in self.parts:                         # only the parts named carry a gradient
             for q in self.part(p):
                 q.requires_grad_(p in parts)
         return [q for p in parts for q in self.part(p)]
 
     def grad_norms(self):
         out = {}
-        for p in PARTS:
+        for p in self.parts:
             g = [q.grad for q in self.part(p) if q.grad is not None]
             out[p] = float(torch.sqrt(sum((x.float() ** 2).sum() for x in g))) if g else 0.0
         return out
 
     def layer_grads(self):
         """Every weight tensor's gradient norm and its size relative to the weights' (``--probe``)."""
-        modules = {"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
-                   "actuator": self.actuator, "valve": self.valve}
         out = {}
-        for p, m in modules.items():
+        for p, m in self.modules().items():
             for name, q in m.named_parameters():
                 g = 0.0 if q.grad is None else float(q.grad.norm())
                 out[f"{p}.{name}"] = (g, g / max(float(q.norm()), 1e-12))
@@ -141,7 +169,7 @@ class Step9:
     def drift(self):
         """Every part's weights' change since the start, relative to their size then."""
         out = {}
-        for p in PARTS:
+        for p in self.parts:
             now, then = self.part(p), self.start[p]
             d = sum(float(((a - b) ** 2).sum()) for a, b in zip(now, then))
             n = sum(float((b ** 2).sum()) for b in then)
@@ -166,6 +194,12 @@ class Step9:
         a_voice = in_s if self.soft_voice else in_v            # what the actuator reads of the voice
         v_voice = in_s if self.soft_valve else in_v            # and the valve
         B, T = in_c.shape; device, dtype = in_c.device, in_c.dtype
+        sc = self.shortcut
+        if sc is not None:                              # the decoder's hidden layer in the actuator's time
+            at = (torch.arange(T, device=device)[None] - self.lead).clamp(min=0)
+            at = torch.minimum(at.expand(B, -1), n[:, None] - 1)
+            hid = self.recall.hidden[torch.arange(B, device=device)[:, None], at] * inside[..., None]
+            code = torch.zeros(B, sc.norm_heard.normalized_shape[0], device=device, dtype=dtype)
         actuator, valve, twin = self.actuator, self.valve, repeat(self.twin, B)
         listener = listener_for(plant.config)
         with torch.no_grad():
@@ -228,8 +262,19 @@ class Step9:
                 state, estimate, heard_state = cut(state), cut(estimate), cut(heard_state)
                 fast, pwm, h, prev, heard, valid = (x.detach() for x in (fast, pwm, h, prev, heard, valid))
                 queue = [x.detach() for x in queue]
-            pwm, fast = actuator.act(actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song), fast)
-            p_open, h = valve.step(valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev), h)
+                if sc is not None:
+                    code = code.detach()
+            xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
+            if sc is None:
+                pwm, fast = actuator.act(xa, fast)
+                p_open, h = valve.step(valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev), h)
+            else:                                       # as act and step, the shortcuts added before the tanh
+                da, dv = sc(hid[:, t], hid[:, min(t + AHEAD, T - 1)], code)
+                fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
+                pwm = torch.tanh(actuator.head(fast)[:, 0])
+                xv = valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev)
+                h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
+                p_open = torch.sigmoid(valve.out(h)[:, 0])
             prev = p_open
             emit, air_sum = 0.0, 0.0
             for _ in range(self.k):
@@ -239,6 +284,8 @@ class Step9:
                 emitted, sounding = plant.flute(state, (air >= .5).to(dtype), rigs)
                 heard, valid, heard_state = listener.step(emitted, sounding, rigs, heard_state, generator)
                 valid = valid.to(dtype)
+                if sc is not None:
+                    code = listener.code.to(dtype) if self.args.hearing_grad else listener.code.detach().to(dtype)
                 emit = emit + emitted
             w_pitch.append(emit / self.k); w_air.append(air_sum / self.k)
         close(t0, T)
@@ -292,11 +339,15 @@ class Step9:
     def state(self):
         return {"memory": {k: v.detach().clone() for k, v in self.recall.state_dict().items()},
                 "actuator": {k: v.detach().clone() for k, v in self.actuator.state_dict().items()},
-                "valve": {k: v.detach().clone() for k, v in self.valve.state_dict().items()}}
+                "valve": {k: v.detach().clone() for k, v in self.valve.state_dict().items()},
+                **({} if self.shortcut is None else
+                   {"shortcut": {k: v.detach().clone() for k, v in self.shortcut.state_dict().items()}})}
 
     def load(self, st):
         self.recall.load_state_dict(st["memory"]); self.actuator.load_state_dict(st["actuator"])
         self.valve.load_state_dict(st["valve"])
+        if self.shortcut is not None and "shortcut" in st:
+            self.shortcut.load_state_dict(st["shortcut"])
 
 
 def export_step(model, name, base, title):
@@ -334,7 +385,7 @@ def main():
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy")
     ap.add_argument("--twin", default="runs/real/twin_y1f80_04.json")
     ap.add_argument("--data", default="runs/e2e8/data40.pt", help="cache of the ear's codes (yamabiko_step8_e2e.py)")
-    ap.add_argument("--parts", default=",".join(PARTS))
+    ap.add_argument("--parts", default=None, help="comma-separated; default: every part (with --shortcut also 'shortcut')")
     ap.add_argument("--reset", default="", help="research B: these parts drawn afresh before training (comma-separated)")
     ap.add_argument("--part-lr", default=None,
                     help="learning rates of parts, e.g. memory=1e-4,key=1e-4 (Adam moves every weight by about its rate "
@@ -357,6 +408,9 @@ def main():
     ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
     ap.add_argument("--songs", type=int, default=1200, help="synthetic songs of a --data cache that is not there yet")
     ap.add_argument("--seconds", type=float, nargs=2, default=(3.0, 40.0))
+    ap.add_argument("--shortcut", action="store_true",
+                    help="the actuator and the valve also read the memory's decoder's hidden layer and the ear's code "
+                         "of what is heard (zero at the start; the part 'shortcut'; PyTorch only, not exported yet)")
     ap.add_argument("--rest-weight", type=float, default=0.0,
                     help="the voice loss counts the silent instants of short rests this much more")
     ap.add_argument("--rest-ticks", type=int, default=4, help="a short rest's instant: a note within this many ticks on both sides")
@@ -410,7 +464,7 @@ def main():
         return {"synthetic": model.score(data["test"], args.spread, args.eval_chunk, args.truncate),
                 "real": model.score(data["real_test"], args.spread, args.eval_chunk, args.truncate)}
 
-    parts = [p for p in args.parts.split(",") if p]
+    parts = [p for p in (args.parts or ",".join(model.parts)).split(",") if p]
     resets = [p for p in args.reset.split(",") if p]
     if resets:
         model.reset(resets, args.seed + 100)
@@ -421,7 +475,7 @@ def main():
     if args.probe:
         gen = torch.Generator(dev).manual_seed(args.seed)
         rng = np.random.default_rng(args.seed + 1)
-        total, parts_sum, cosines = {}, {p: 0.0 for p in PARTS}, {}
+        total, parts_sum, cosines = {}, {p: 0.0 for p in model.parts}, {}
         for i in range(args.probe):
             k = int(round(args.batch * args.real_share)) if data["real_train"] else 0
             chosen = [data["train"][j] for j in rng.choice(len(data["train"]), args.batch - k)] + \
@@ -510,7 +564,7 @@ def main():
         hit = (((pitch - ref_c).abs() <= 25) & keep).sum().item() / max(keep.sum().item(), 1)
         log.append({"step": step, **stats, "hit": hit, "grad": norms})
         if step % args.log_every == 0 or step == 1:
-            g = " ".join(f"{p}={norms[p]:.3g}" for p in PARTS)
+            g = " ".join(f"{p}={norms[p]:.3g}" for p in model.parts)
             print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f} hit {hit:.3f} grad {g}  "
                   f"{time.time() - started:.0f}s", flush=True)
         if step % args.eval_every == 0 or step == args.steps:
@@ -530,7 +584,9 @@ def main():
     torch.save({"state": best_state, "report": report}, str(out) + ".pt")
     out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"kept step {best['step']}: {best}", flush=True)
-    if args.export:
+    if args.export and model.shortcut is not None:
+        print("not exported: the shortcuts are in PyTorch only", flush=True)
+    elif args.export:
         title = args.title or f"{args.export}: {args.base} を E2E で追加学習（{args.parts}、{out.name}）"
         print(f"exported {export_step(model, args.export, args.base, title)}", flush=True)
 

@@ -110,7 +110,9 @@ class EarListener:
             y = y + self.bank[at[:, None] + torch.arange(HOP, device=device)[None]]
             at = at + HOP
         buf = torch.cat([state.buf[:, HOP:], y.float()], 1)
-        logits, v = self.ear(buf)
+        self.code = self.ear.embed(buf)               # the ear's code of the frame just heard (step9's shortcut)
+        out = self.ear.fc[2](self.code)
+        logits, v = out[:, :self.ear.config.bins], out[:, self.ear.config.bins]
         heard, p = self.decode(logits, v)
         if self.soft:                                 # the probability, and the pitch decoded whatever it is
             heard = heard.to(cents.dtype)
