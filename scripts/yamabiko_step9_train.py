@@ -187,6 +187,14 @@ class Step9:
         onset_weight = float(getattr(self.args, "onset_weight", 0.0) or 0.0)
         pitch_weight = float(getattr(self.args, "pitch_weight", 1.0))
         n_onset = (ref_v & ~keep).sum().clamp_min(1)
+        rest_weight = float(getattr(self.args, "rest_weight", 0.0) or 0.0)
+        w_voice = torch.ones_like(in_c)
+        if rest_weight:                                 # the short rests' silent instants count more (as the valve
+            r = int(self.args.rest_ticks)               # and the memory were taught by parts: a note within r ticks
+            v = ref_v.to(dtype)[:, None]                # on both sides)
+            before = F.max_pool1d(F.pad(v, (r, 0)), r + 1, 1)[:, 0] > 0
+            after = F.max_pool1d(F.pad(v, (0, r)), r + 1, 1)[:, 0] > 0
+            w_voice = 1 + rest_weight * (~ref_v & inside & before & after).to(dtype)
         pitch_all, air_all, w_pitch, w_air = [], [], [], []
         stats = {"play": 0.0, "voice": 0.0}
 
@@ -203,7 +211,8 @@ class Step9:
                                                                   reduction="sum") / n_onset
                 if voice_weight:
                     i = inside[:, t0:t1]
-                    lv = F.binary_cross_entropy(aw[i].clamp(1e-5, 1 - 1e-5), ref_v[:, t0:t1][i].to(dtype), reduction="sum") / n_in
+                    lv = F.binary_cross_entropy(aw[i].clamp(1e-5, 1 - 1e-5), ref_v[:, t0:t1][i].to(dtype),
+                                                weight=w_voice[:, t0:t1][i], reduction="sum") / n_in
                     loss = loss + voice_weight * lv
                     stats["voice"] += float(lv)
                 if loss.requires_grad:
@@ -238,6 +247,7 @@ class Step9:
 
     def score(self, items, spread, chunk, truncate):
         hits, keyed, maes, voiced, heard_hits = [], [], [], [], []
+        note_hits, sound, silence, rests = [], [], [], {"0-60": [], "60-120": [], "120-": []}
         with torch.no_grad():
             for i in range(0, len(items), chunk):
                 part = items[i:i + chunk]
@@ -256,10 +266,28 @@ class Step9:
                     keyed.append(float(((e - e.median()).abs() <= 25).float().mean()))
                     maes.append(float(e.abs().mean()))
                     ins = inside[b]
+                    on = air[b] >= .5                       # as yamabiko_step8_sim.py's musical(): a silent note
+                    note_hits.append(float(((e.abs() <= 25) & on[k]).float().mean()))      # instant is a miss
+                    rv = ref_v[b]
+                    sound.append(float(on[rv & ins].float().mean()))
+                    if (~rv & ins).any():
+                        silence.append(float((~on[rv.logical_not() & ins]).float().mean()))
+                    idx = torch.nonzero(ins)[:, 0]
+                    a, z = int(idx[0]), int(idx[-1]) + 1
+                    r, o = rv[a:z].cpu().numpy(), on[a:z].cpu().numpy()
+                    edges = np.flatnonzero(np.diff(np.concatenate([[1], r.astype(np.int8), [1]])))
+                    for i0, i1 in zip(edges[::2], edges[1::2]):   # the rests between notes: was the air ever shut?
+                        if i0 == 0 or i1 == len(r):
+                            continue
+                        ms = (i1 - i0) * 10 * self.k
+                        rests["0-60" if ms <= 60 else "60-120" if ms <= 120 else "120-"].append(float(not o[i0:i1].all()))
                     voiced.append(float(((air[b][ins] >= .5) == ref_v[b][ins]).float().mean()))
         return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
                 "air_follows_score": float(np.mean(voiced)), "hit_sounding": float(np.nanmean(heard_hits)),
-                "sounding_share": float(np.mean([0.0 if np.isnan(h) else 1.0 for h in heard_hits])), "songs": len(hits)}
+                "sounding_share": float(np.mean([0.0 if np.isnan(h) else 1.0 for h in heard_hits])), "songs": len(hits),
+                "note_hit": float(np.mean(note_hits)), "sound_in_notes": float(np.mean(sound)),
+                "silence_in_rests": float(np.mean(silence)) if silence else float("nan"),
+                "rests_kept": {b: [len(v), float(np.mean(v)) if v else float("nan")] for b, v in rests.items()}}
 
     def state(self):
         return {"memory": {k: v.detach().clone() for k, v in self.recall.state_dict().items()},
@@ -329,6 +357,13 @@ def main():
     ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
     ap.add_argument("--songs", type=int, default=1200, help="synthetic songs of a --data cache that is not there yet")
     ap.add_argument("--seconds", type=float, nargs=2, default=(3.0, 40.0))
+    ap.add_argument("--rest-weight", type=float, default=0.0,
+                    help="the voice loss counts the silent instants of short rests this much more")
+    ap.add_argument("--rest-ticks", type=int, default=4, help="a short rest's instant: a note within this many ticks on both sides")
+    ap.add_argument("--upstream-every", type=int, default=1,
+                    help="memory, key and hold move only every this many steps, on the gradient gathered over them "
+                         "(the key's gradient flips its sign from batch to batch)")
+    ap.add_argument("--eval-only", action="store_true", help="score the base (or --init) on the held-out songs and stop")
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--batch", type=int, default=32)
@@ -427,6 +462,10 @@ def main():
         return
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
+    if args.eval_only:
+        out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
+        out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+        return
     rates = {p: args.lr for p in parts}              # every part's learning rate: --lr, --part-lr's, --reset-lr
     for item in (args.part_lr or "").split(","):
         if item.strip():
@@ -434,7 +473,12 @@ def main():
             rates[name.strip()] = float(value)
     rates.update({p: args.reset_lr for p in resets if p in parts})
     print(f"learning rates: {rates}", flush=True)
-    opt = torch.optim.Adam([{"params": model.part(p), "lr": rates[p]} for p in parts])
+    UP = ("memory", "key", "hold")
+    opt = torch.optim.Adam([{"params": model.part(p), "lr": rates[p]} for p in parts if p not in UP or args.upstream_every == 1])
+    up = [p for p in parts if p in UP and args.upstream_every > 1]
+    opt_up = torch.optim.Adam([{"params": model.part(p), "lr": rates[p]} for p in up]) if up else None
+    down_params = [q for p in parts if p not in up for q in model.part(p)]
+    up_params = [q for p in up for q in model.part(p)]
     gen = torch.Generator(dev).manual_seed(args.seed)
     rng = np.random.default_rng(args.seed + 1)
     value = lambda s: s["synthetic"]["hit"] + s["real"]["hit"]  # noqa: E731
@@ -446,13 +490,23 @@ def main():
                  [data["real_train"][i] for i in rng.choice(len(data["real_train"]), k)]
         rigs = rigs_around(model.twin, args.batch, args.spread, gen)
         opt.zero_grad(set_to_none=True)
+        if opt_up is not None and (step - 1) % args.upstream_every == 0:
+            opt_up.zero_grad(set_to_none=True)
         pitch, ref_c, keep, air, ref_v, inside, mem, stats = model.play(chosen, rigs, gen, model.plant, train=True,
                                                                         truncate=args.truncate, voice_weight=args.voice_weight)
         if args.memory_weight:
             (args.memory_weight * memory_loss(*mem)).backward()
         del mem
         norms = model.grad_norms()
-        torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
+        if opt_up is None:
+            torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
+        else:
+            torch.nn.utils.clip_grad_norm_(down_params, 1.0); opt.step()
+            if step % args.upstream_every == 0:
+                for q in up_params:                      # the mean over the steps gathered
+                    if q.grad is not None:
+                        q.grad /= args.upstream_every
+                torch.nn.utils.clip_grad_norm_(up_params, 1.0); opt_up.step()
         hit = (((pitch - ref_c).abs() <= 25) & keep).sum().item() / max(keep.sum().item(), 1)
         log.append({"step": step, **stats, "hit": hit, "grad": norms})
         if step % args.log_every == 0 or step == 1:
