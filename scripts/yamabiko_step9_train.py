@@ -55,8 +55,8 @@ from flute_rl.yamabiko.residual_numpy import export_nn, export_valve  # noqa: E4
 from flute_rl.yamabiko.score_memory import MemoryConfig, export, torch_model  # noqa: E402
 from flute_rl.yamabiko.step8 import HOMING_STEPS, LEAD_STEPS, TAIL_STEPS  # noqa: E402
 from flute_rl.yamabiko.valve_nn import ValveNN  # noqa: E402
-from yamabiko_memory_train import batch as make_batch  # noqa: E402
-from yamabiko_step8_e2e import Recall, cut, laid_out, layers_to, memory_loss, settled  # noqa: E402
+from yamabiko_memory_train import at_tick, batch as make_batch, load_ear, make, real_items  # noqa: E402
+from yamabiko_step8_e2e import HOLDOUT, Recall, cut, laid_out, layers_to, memory_loss, settled  # noqa: E402
 from yamabiko_twin_finetune import load_twin, repeat, rigs_around  # noqa: E402
 
 PARTS = ("memory", "key", "hold", "actuator", "valve")
@@ -91,7 +91,7 @@ class Step9:
                                              self.eval_plant.config.normalize, dev)
         self.k = self.actuator.config.tick
         self.lead, self.tail = ticks(LEAD_STEPS, self.k), ticks(TAIL_STEPS, self.k)
-        self.run, self.back = 30 // self.k, -(-15 // self.k)
+        self.run, self.back = args.run_steps // self.k, -(-15 // self.k)
         self.soft_voice = bool(self.profile.get("soft_voice"))
         self.soft_valve = bool(self.profile.get("soft_valve"))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in PARTS}
@@ -125,6 +125,17 @@ class Step9:
         for p in PARTS:
             g = [q.grad for q in self.part(p) if q.grad is not None]
             out[p] = float(torch.sqrt(sum((x.float() ** 2).sum() for x in g))) if g else 0.0
+        return out
+
+    def layer_grads(self):
+        """Every weight tensor's gradient norm and its size relative to the weights' (``--probe``)."""
+        modules = {"memory": self.recall.memory, "key": self.recall.keynet, "hold": self.recall.hold,
+                   "actuator": self.actuator, "valve": self.valve}
+        out = {}
+        for p, m in modules.items():
+            for name, q in m.named_parameters():
+                g = 0.0 if q.grad is None else float(q.grad.norm())
+                out[f"{p}.{name}"] = (g, g / max(float(q.norm()), 1e-12))
         return out
 
     def drift(self):
@@ -174,6 +185,7 @@ class Step9:
         song = actuator.empty_song(B, T, device, dtype) if actuator.config.prev_play else None
         n_keep, n_in = keep.sum().clamp_min(1), inside.sum().clamp_min(1)
         onset_weight = float(getattr(self.args, "onset_weight", 0.0) or 0.0)
+        pitch_weight = float(getattr(self.args, "pitch_weight", 1.0))
         n_onset = (ref_v & ~keep).sum().clamp_min(1)
         pitch_all, air_all, w_pitch, w_air = [], [], [], []
         stats = {"play": 0.0, "voice": 0.0}
@@ -184,7 +196,7 @@ class Step9:
             if train:
                 k = keep[:, t0:t1]
                 lp = F.smooth_l1_loss(pw[k] / 100, ref_c[:, t0:t1][k] / 100, beta=.25, reduction="sum") / n_keep
-                loss = lp
+                loss = pitch_weight * lp
                 if onset_weight:                        # the notes' beginnings too (not yet settled): how the
                     o = ref_v[:, t0:t1] & ~k                # flute arrives at a note is what the rests' pitch is for
                     loss = loss + onset_weight * F.smooth_l1_loss(pw[o] / 100, ref_c[:, t0:t1][o] / 100, beta=.25,
@@ -306,6 +318,17 @@ def main():
     ap.add_argument("--memory-weight", type=float, default=0.0)
     ap.add_argument("--onset-weight", type=float, default=0.0,
                     help="the pitch loss on the notes' unsettled beginnings too, at this weight (the hold's signal)")
+    ap.add_argument("--pitch-weight", type=float, default=1.0, help="the weight of the pitch loss (0 with --probe: the voice's gradient alone)")
+    ap.add_argument("--run-steps", type=int, default=30,
+                    help="10 ms steps into a note from which its pitch is counted (30: the settled time; 8: as the simulator scores now)")
+    ap.add_argument("--probe", type=int, default=0,
+                    help="no learning: this many batches' gradients, every weight tensor's norm (and relative to the weights) "
+                         "averaged, written to --out .json")
+    ap.add_argument("--probe-cosine", action="store_true",
+                    help="with --probe: the cosine between the play's gradient and the memory's own loss's, on memory, key and hold")
+    ap.add_argument("--real", nargs="*", default=["runs/real/whistle_data", "runs/real/whistle"])
+    ap.add_argument("--songs", type=int, default=1200, help="synthetic songs of a --data cache that is not there yet")
+    ap.add_argument("--seconds", type=float, nargs=2, default=(3.0, 40.0))
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--batch", type=int, default=32)
@@ -332,7 +355,19 @@ def main():
     model = Step9(args, dev)
     if not model.profile.get("soft_hearing"):
         raise SystemExit(f"{args.base} does not hear with the ear's probability (soft_hearing): step9 starts from step8r4")
-    data = torch.load(args.data, weights_only=False)
+    cache = pathlib.Path(args.data)
+    if cache.exists():
+        data = torch.load(cache, weights_only=False)
+    else:                                           # as yamabiko_step8_e2e.py makes it: the base's ear and memory
+        ear, cfg = load_ear(args.ear, dev), model.recall.memory.config
+        train = make(np.random.default_rng(args.seed), args.songs, tuple(args.seconds), ear, cfg, dev)
+        test = make(np.random.default_rng(args.seed + 50), 32, (4.0, args.seconds[1]), ear, cfg, dev)
+        real_train, real_test = real_items(args.real, HOLDOUT, ear, cfg, dev, np.random.default_rng(args.seed + 7),
+                                           seconds=tuple(args.seconds))
+        data = {k: at_tick(v, model.k) for k, v in (("train", train), ("test", test), ("real_train", real_train),
+                                                    ("real_test", real_test))}
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(data, cache)
     print(f"data: {len(data['train'])} synthetic, {len(data['real_train'])} real for training; "
           f"{len(data['test'])} + {len(data['real_test'])} held out  {time.time() - started:.0f}s", flush=True)
 
@@ -348,6 +383,48 @@ def main():
         model.load(torch.load(args.init, map_location=dev, weights_only=False)["state"])
         print(f"from {args.init}", flush=True)
     params = model.parameters(parts)
+    if args.probe:
+        gen = torch.Generator(dev).manual_seed(args.seed)
+        rng = np.random.default_rng(args.seed + 1)
+        total, parts_sum, cosines = {}, {p: 0.0 for p in PARTS}, {}
+        for i in range(args.probe):
+            k = int(round(args.batch * args.real_share)) if data["real_train"] else 0
+            chosen = [data["train"][j] for j in rng.choice(len(data["train"]), args.batch - k)] + \
+                     [data["real_train"][j] for j in rng.choice(len(data["real_train"]), k)]
+            rigs = rigs_around(model.twin, args.batch, args.spread, gen)
+            for q in params:
+                q.grad = None
+            *_, mem, stats = model.play(chosen, rigs, gen, model.plant, train=True, truncate=args.truncate,
+                                        voice_weight=args.voice_weight)
+            if args.memory_weight:
+                (args.memory_weight * memory_loss(*mem)).backward()
+            if args.probe_cosine:                   # does the play's gradient point where the score's own does?
+                up = ("memory", "key", "hold")
+                mine = {p: [None if q.grad is None else q.grad.clone() for q in model.part(p)] for p in up}
+                for q in params:
+                    q.grad = None
+                memory_loss(*mem).backward()
+                for p in up:
+                    pairs = [(x, q.grad) for x, q in zip(mine[p], model.part(p)) if x is not None and q.grad is not None]
+                    dot = sum(float((x * y).sum()) for x, y in pairs)
+                    na = sum(float((x * x).sum()) for x, _ in pairs) ** .5; nb = sum(float((y * y).sum()) for _, y in pairs) ** .5
+                    cosines.setdefault(p, []).append(dot / max(na * nb, 1e-20))
+                print("cosine with the score's own gradient:", {p: round(v[-1], 3) for p, v in cosines.items()}, flush=True)
+                for p in up:
+                    for x, q in zip(mine[p], model.part(p)):
+                        q.grad = x
+            for name, (g, r) in model.layer_grads().items():
+                a = total.setdefault(name, [0.0, 0.0]); a[0] += g / args.probe; a[1] += r / args.probe
+            for p, g in model.grad_norms().items():
+                parts_sum[p] += g / args.probe
+            print(f"probe {i + 1}: play {stats['play']:.4f} voice {stats['voice']:.4f}  {time.time() - started:.0f}s", flush=True)
+        out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
+        out.with_suffix(".json").write_text(json.dumps({"config": vars(args), "parts": parts_sum, "layers": total, "cosine": cosines}, indent=1),
+                                            encoding="utf-8")
+        for name, (g, r) in total.items():
+            print(f"{name:40s} grad {g:10.4g}  relative {r:10.4g}")
+        print("parts:", {p: round(g, 4) for p, g in parts_sum.items()})
+        return
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
     rates = {p: args.lr for p in parts}              # every part's learning rate: --lr, --part-lr's, --reset-lr
