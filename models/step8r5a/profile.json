@@ -27,6 +27,5 @@
   "start_fill": false,
   "soft_hearing": true,
   "soft_valve": true,
-  "shown": true,
   "graph": "onnx/step8_run.onnx"
 }
