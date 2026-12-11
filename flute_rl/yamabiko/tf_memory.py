@@ -8,6 +8,7 @@ tokens, one per instant heard:
 * writing: the ear's code of the instant and the code of its time, then ``layers`` pre-LN blocks of self-attention
   (each instant sees the instants of its own block of ``block`` and of the blocks before and after: a rest is a
   dip against its neighbours, a note's pitch is steadier over its length) and an MLP;
+* every attention head starts near its own instant (a bump of a learned width added to its scores);
 * reading the instant t: a stream that starts as the code of t, ``read_layers`` pre-LN blocks of cross-attention
   into the whole song's tokens and an MLP, and a linear readout of the stream: the whistle's pitch before the key
   and the voice logit, as ScoreMemory.read_raw gives them.
@@ -35,6 +36,7 @@ class TFMemoryConfig:
     layers: int = 2              # self-attention blocks over the song when it is written
     read_layers: int = 2         # cross-attention blocks when an instant is read
     block: int = 64              # instants per block of the writing's attention (its own block and both neighbours)
+    widths: tuple = (1.0, 2.0, 5.0, 25.0)   # how near its own instant every head looks at the start, in instants
     hidden: int = 256            # the MLPs' width
     keys: int = 128              # frequencies of the code of time
     max_hz: float = 15.0
@@ -54,17 +56,22 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
     from torch import nn
 
     class Attention(nn.Module):
-        def __init__(self, d, heads):
+        def __init__(self, d, heads, widths):
             super().__init__()
             self.heads = heads
             self.q, self.k, self.v, self.o = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
+            w = [widths[i % len(widths)] for i in range(heads)]
+            self.log_width = nn.Parameter(torch.log(torch.tensor(w, dtype=torch.float32)))
 
         def split(self, x):
             return x.unflatten(-1, (self.heads, -1)).transpose(-2, -3)          # (..., heads, n, d / heads)
 
-        def forward(self, x, memory, keep):
-            """x (..., n, d) reads memory (..., m, d) where keep (..., m) (or (..., n, m))."""
-            mask = keep[..., None, None, :] if keep.dim() == x.dim() - 1 else keep[..., None, :, :]
+        def forward(self, x, memory, keep, lag):
+            """x (..., n, d) reads memory (..., m, d) where keep (..., m); lag (n, m) the instants between them:
+            every head starts near its own instant (a bump of its width in instants, learned) - without it the
+            reading never found the instant asked for among thousands (mem_tf_01: a constant after 7500 steps)."""
+            near = -.5 * (lag[None] / torch.exp(self.log_width)[:, None, None]) ** 2            # (heads, n, m)
+            mask = near + torch.zeros(keep.shape, device=x.device).masked_fill(~keep, float("-inf"))[..., None, None, :]
             y = F.scaled_dot_product_attention(self.split(self.q(x)), self.split(self.k(memory)),
                                                self.split(self.v(memory)), attn_mask=mask)
             return self.o(y.transpose(-2, -3).flatten(-2))
@@ -73,7 +80,7 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
         def __init__(self, cfg):
             super().__init__()
             self.n1, self.n2 = nn.LayerNorm(cfg.d), nn.LayerNorm(cfg.d)
-            self.att = Attention(cfg.d, cfg.heads)
+            self.att = Attention(cfg.d, cfg.heads, cfg.widths)
             self.mlp = nn.Sequential(nn.Linear(cfg.d, cfg.hidden), nn.GELU(), nn.Linear(cfg.hidden, cfg.d))
 
     class Read(Block):
@@ -81,8 +88,8 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
             super().__init__(cfg)
             self.nm = nn.LayerNorm(cfg.d)
 
-        def forward(self, x, memory, keep):
-            x = x + self.att(self.n1(x), self.nm(memory), keep)
+        def forward(self, x, memory, keep, lag):
+            x = x + self.att(self.n1(x), self.nm(memory), keep, lag)
             return x + self.mlp(self.n2(x))
 
     class Write(Block):
@@ -101,7 +108,9 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
             kp = F.pad(keep, (self.block, self.block)).view(B, n + 2, self.block)
             km = torch.cat([kp[:, :-2], kp[:, 1:-1], kp[:, 2:]], 2)
             km = km | ~km.any(-1, keepdim=True)                                  # an empty block: no nan
-            x = x + self.att(q, m, km).reshape(B, L, d)
+            at = torch.arange(self.block, device=x.device)
+            lag = (torch.arange(3 * self.block, device=x.device)[None] - self.block - at[:, None]).float()
+            x = x + self.att(q, m, km, lag).reshape(B, L, d)
             return x + self.mlp(self.n2(x))
 
     class TFMemory(nn.Module):
@@ -139,8 +148,9 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
             out = []
             for i in range(0, len(steps), chunk):
                 x = self.at_r(self.code(steps[i:i + chunk]))[None].expand(len(tokens), -1, -1)
+                lag = (torch.arange(tokens.shape[1], device=tokens.device)[None] - steps[i:i + chunk, None]).float()
                 for layer in self.reads:
-                    x = layer(x, tokens, keep)
+                    x = layer(x, tokens, keep, lag)
                 out.append(self.norm(x))
             return torch.cat(out, 1)
 
