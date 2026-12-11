@@ -107,6 +107,8 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     center, scale = float(consts["feature_center"]), float(consts["feature_scale"])
     K = len(mem["mem.freqs"])
     V1 = layers_of(mem, "mem.enc")[-1][0].shape[0] + 1
+    CTX = layers_of(mem, "mem.enc")[0][0].shape[1] - layers_of(mem, "mem.gen")[0][0].shape[1]   # a memory with context:
+    # its encoder also reads the ear's codes of the instants before, carried as the state ``past``
     beta = float(mem["mem.beta"])
     bins = int(mem["mem.hist_bins"])
     GD = layers_of(mem, "mem.gen")[-1][0].shape[0] - 2          # the gen network: GD codes, p, gate
@@ -143,6 +145,8 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
                         ("cents_prev", [1, 1]), ("RAW", [1, NB]), ("VOI", [1, NB]), ("MAS", [1, NB]), ("key", [1, 1]), ("mass_ref", [1, 1]),
                         ("RecP", [3, NB]), ("RecC", [3, NB]), ("has_prev", [1, 1]), ("played", [1, 1])]:
         S[name] = g.inp(name, shape)
+    if CTX:
+        S["past"] = g.inp("past", [1, CTX])
 
     # ----- conductor: buttons, "finished", a song held, the mode before -> this tick's mode and the fan
     has_song = g.n("Cast", [g.n("GreaterOrEqual", [S["n"], c("ten", [[10.0]])], "has_song_b", "cond/has_song_b")], "has_song", "cond/has_song", to=F)
@@ -215,7 +219,11 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     hik, lok = (g.where(start_listen, minus, S[x], f"{x}_kept0") for x in ("hi", "lo"))
     room = g.n("Cast", [g.n("Less", [nk, c("write/nmax", [[float(NMAX)]])], "room_b", "write/room_b")], "room", "write/room", to=F)
     k_now = codes(nk, "write_k", two_pi_f, K)
-    g.part(mlp_graph([("x", layers_of(mem, "mem.enc"), "v", None)], "enc", ""), "write/enc/", {"x": code})
+    enc_in = code
+    if CTX:                                             # the code and those of the instants before (zeros at a song's start)
+        enc_in = g.n("Concat", [code, g.n("Mul", [S["past"], keep_m], "past_kept0", "write/past_kept")], "enc_in", "write/with_context", axis=1)
+        past_l = sl(enc_in, 0, CTX, 1, "write/past_plus")
+    g.part(mlp_graph([("x", layers_of(mem, "mem.enc"), "v", None)], "enc", ""), "write/enc/", {"x": enc_in})
     v1 = g.n("Mul", [g.n("Concat", ["write/enc/v", one], "v_and_1", "write/append_1", axis=1), room], "v_room", "write/v_room")
     W_l = g.n("Add", [Wk, g.n("MatMul", [g.n("Transpose", [v1], "v_col", "write/v_column", perm=[1, 0]), k_now], "v_k", "write/outer")],
               "W_listen", "write/W_plus")
@@ -257,11 +265,11 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
     zeros_R = c("write/zeros_R", np.zeros((3, NB), np.float32))
     zero_l = g.ident(zero, "has_prev_listen"); zero_p = g.ident(zero, "played_listen")
     Rp_l, Rc_l = g.ident(zeros_R, "RecP_listen"), g.ident(zeros_R, "RecC_listen")
-    listen_then = g.branch(saved, "listen", [W_l, G_l, A_l, hi_l, lo_l, H_l, n_l, Rp_l, Rc_l, zero_l, zero_p])
+    listen_then = g.branch(saved, "listen", [W_l, G_l, A_l, hi_l, lo_l, H_l, n_l, Rp_l, Rc_l, zero_l, zero_p] + ([past_l] if CTX else []))
     saved = g.begin()
-    keeps = [g.ident(S[x], f"{x}_unwritten") for x in ("W", "G", "A", "hi", "lo", "H", "n", "RecP", "RecC", "has_prev", "played")]
+    keeps = [g.ident(S[x], f"{x}_unwritten") for x in ("W", "G", "A", "hi", "lo", "H", "n", "RecP", "RecC", "has_prev", "played") + (("past",) if CTX else ())]
     listen_else = g.branch(saved, "not_listen", keeps)
-    mem_out = ["W_next", "G_next", "A_next", "hi_next", "lo_next", "H_next", "n_next", "RecP_m", "RecC_m", "has_prev_m", "played_m"]
+    mem_out = ["W_next", "G_next", "A_next", "hi_next", "lo_next", "H_next", "n_next", "RecP_m", "RecC_m", "has_prev_m", "played_m"] + (["past_next"] if CTX else [])
     g.nodes.append(helper.make_node("If", [flat(is_listen, "listen_flag")], mem_out, name="switch/listen",
                                     then_branch=listen_then, else_branch=listen_else))
 
@@ -565,7 +573,7 @@ def build(profile, sound_only=False, top_cut=True, soft_voice=False, start_fill=
             "has_prev_next", "played_next"]
     g.nodes.append(helper.make_node("If", [flat(is_play, "play_flag")], outs, name="switch/play", then_branch=play_then, else_branch=play_else))
     mode_next = g.ident(new_mode, "mode_next")
-    for name in ["mode_next", fan, heard, voiced] + mem_out[:7] + outs:
+    for name in ["mode_next", fan, heard, voiced] + mem_out[:7] + mem_out[11:] + outs:
         g.outs.append(info(name))
     graph = helper.make_graph(g.nodes, "step8_run", g.ins, g.outs, g.inits)
     graph.doc_string = __doc__.split("\n\n")[0]

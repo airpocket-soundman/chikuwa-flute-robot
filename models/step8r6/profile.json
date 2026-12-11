@@ -1,0 +1,31 @@
+{
+  "name": "step8r6",
+  "title": "step8r6: 記憶が前の 3 コマの耳の符号も読み、短い休符を重く学んだ版（個別学習の統合）",
+  "ear": "nn",
+  "ear_runtime": "ear_09_runtime.npz",
+  "doc": "docs/step8.md",
+  "runtime": "nn_r5_01_runtime.npz",
+  "valve_runtime": "valve_r5_c3v3_runtime.npz",
+  "fan": 0.8,
+  "low_cents": -10.0,
+  "high_cents": 1200.0,
+  "valve_us": [
+    1560,
+    1820
+  ],
+  "whistle": {
+    "max_gap_steps": 2
+  },
+  "common_ear": true,
+  "memory_runtime": "mem_r5_c3hf_runtime.npz",
+  "heads": "heads_r5_c3.npz",
+  "shift": false,
+  "twin_runtime": "twin_y1f80_04_runtime.npz",
+  "sound_only": true,
+  "top_cut": false,
+  "soft_voice": true,
+  "start_fill": false,
+  "soft_hearing": true,
+  "soft_valve": true,
+  "graph": "onnx/step8_run.onnx"
+}

@@ -289,6 +289,12 @@ def main():
     ap.add_argument("--key-loss", type=float, default=1.0, help="weight of teaching the key head the rule's shift")
     ap.add_argument("--transpose", type=int, default=0,
                     help="also this many copies of every real training take, its sound moved by up to +-600 cent")
+    ap.add_argument("--context", type=int, default=None,
+                    help="the encoder also reads the ear's codes of this many instants before (with --init of a "
+                         "memory without: its encoder widened with zeros, the same memory at the start)")
+    ap.add_argument("--rest-weight", type=float, default=0.0,
+                    help="extra weight of the voice loss on the silent instants of rests of --rest-steps or less")
+    ap.add_argument("--rest-steps", type=int, default=3)
     ap.add_argument("--init", default=None, help="start from this memory checkpoint (its config kept)")
     ap.add_argument("--rule-key", type=float, default=0.0,
                     help="key_pct mode (mem_18 on): the pitch taught before the key (the whistle's own, not through the "
@@ -313,6 +319,8 @@ def main():
         config = dataclasses.replace(config, key_pct=args.key_pct)
     if args.tick:
         config = dataclasses.replace(config, step_s=.01 * args.tick)
+    if args.context is not None:
+        config = dataclasses.replace(config, context=args.context)
     if args.trim_keys:
         config = dataclasses.replace(config, keys=args.trim_keys)
     tick = int(round(config.step_s / .01))
@@ -337,6 +345,10 @@ def main():
         if state["freqs"].shape[0] > config.keys:                  # --trim-keys: the first ones of the same draw
             state["freqs"] = state["freqs"][:config.keys]
             assert torch.allclose(state["freqs"].to(model.freqs.device), model.freqs), "the frequencies are another draw"
+        have = state["enc.0.weight"]
+        if have.shape[1] < model.enc[0].weight.shape[1]:           # --context: the new inputs start at zero
+            wide = torch.zeros_like(model.enc[0].weight); wide[:, :have.shape[1]] = have
+            state["enc.0.weight"] = wide
         model.load_state_dict(state)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.steps)
@@ -359,7 +371,14 @@ def main():
         else:
             cents, vlog = model.read(W, G, torch.arange(ear_b.shape[1], device=dev))
             pitch = (F.smooth_l1_loss(cents / 100, target / 100, beta=args.beta, reduction="none") * (1 + voice) * mask).sum() / mask.sum()
-        loss = pitch + args.voice_weight * (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * mask).sum() / mask.sum()
+        vw = mask
+        if args.rest_weight:                           # the silent instants with a note within rest-steps on both sides
+            r = args.rest_steps
+            pad = F.pad(voice * mask, (r, r))
+            before = torch.stack([pad[:, r - j:pad.shape[1] - r - j] for j in range(1, r + 1)]).amax(0)
+            after = torch.stack([pad[:, r + j:pad.shape[1] - r + j] for j in range(1, r + 1)]).amax(0)
+            vw = mask * (1 + args.rest_weight * (1 - voice) * before * after)
+        loss = pitch + args.voice_weight * (F.binary_cross_entropy_with_logits(vlog, voice, reduction="none") * vw).sum() / mask.sum()
         if config.key_head and args.key_loss:          # the key head, taught the rule's shift itself
             loss = loss + args.key_loss * F.smooth_l1_loss(model.shift(G) / 100, target.shifts / 100, beta=.25)
         if args.key_aux:                              # the key: p of every heard note ~ the whistle's pitch

@@ -115,3 +115,23 @@ def test_score_from_recording_runs_the_ear_and_the_memory():
     assert len(heard) == steps and report["listened_steps"] == steps
     assert len(target) == len(voice) == steps + 120 and not voice[:60].any() and voice[60:60 + steps].all()
     assert np.allclose(target[60:60 + steps], 595.0, atol=1e-3)
+
+
+def test_numpy_runtime_matches_torch_with_context():
+    """A memory whose encoder also reads the codes of the instants before: the runtime keeps them as torch does."""
+    torch.manual_seed(1)
+    cfg = MemoryConfig(ear_dim=8, value=6, keys=16, global_dim=4, hidden=12, context=3)
+    model = torch_model(cfg).eval()
+    assert model.enc[0].weight.shape[1] == 32
+    codes = torch.randn(1, 50, 8)
+    with torch.no_grad():
+        W, G = model.write(codes, torch.ones(1, 50))
+        cents, vlog = model.read(W, G, torch.arange(50))
+    rt = MemoryRuntime(export(model))
+    for c in codes[0].numpy():
+        rt.listen(c)
+    assert np.abs(rt.W - W[0].numpy()).max() < 1e-4
+    for i in (0, 2, 17, 49):
+        got, p = rt.recall(i)
+        assert got == pytest.approx(float(cents[0, i]), abs=1e-3)
+        assert p == pytest.approx(float(torch.sigmoid(vlog[0, i])), abs=1e-4)

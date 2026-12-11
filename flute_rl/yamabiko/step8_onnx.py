@@ -113,7 +113,7 @@ class Step8Graph:
         io.clear_binding_inputs(); io.clear_binding_outputs()
         self.wi = 1 - self.wi
         t_before = float(st["t"].ravel()[0])
-        for k in CARRY:
+        for k in CARRY + (["past"] if "past" in st else []):     # past: a memory with context (the codes before)
             st[k][:] = res[k + "_next"]
         mode = int(round(float(res["mode_next"].ravel()[0])))
         if mode == 2 and self._mode != 2:

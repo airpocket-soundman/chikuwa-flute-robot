@@ -68,6 +68,8 @@ class MemoryConfig:
     key_pct: float = 0.0         # > 0: key2 replaced by the rule's own sum on the recalled song (mem_18 on):
                                  # the instants with voice >= key_pct, their 2nd and 98th percentile
     step_s: float = STEP_S       # time between two instants written (0.02: a memory of 20 ms steps)
+    context: int = 0             # the encoder also reads the ear's codes of this many instants before (a short
+                                 # rest is a dip in level: one 20 ms frame alone cannot tell it from a soft note)
 
 
 KEY_MID, KEY_HALF = -1300.0, 1300.0      # the shift's scale: whistles sit above the flute (shift -2600 .. 0)
@@ -233,7 +235,7 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
             super().__init__()
             self.config = cfg
             self.register_buffer("freqs", torch.tensor(frequencies(cfg), dtype=torch.float32))
-            self.enc = nn.Sequential(nn.Linear(cfg.ear_dim, cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.value))
+            self.enc = nn.Sequential(nn.Linear(cfg.ear_dim * (1 + cfg.context), cfg.hidden), nn.ReLU(), nn.Linear(cfg.hidden, cfg.value))
             extra = 1 if cfg.extremes else 0
             learned_bins = 0 if cfg.hist_fixed else cfg.hist_bins
             self.gen = nn.Sequential(nn.Linear(cfg.ear_dim, cfg.hidden), nn.ReLU(),
@@ -254,10 +256,16 @@ def torch_model(config: MemoryConfig = MemoryConfig()):
             angle = 2 * torch.pi * steps[:, None].float() * self.config.step_s * self.freqs[None]
             return torch.cat([torch.cos(angle), torch.sin(angle)], 1) / len(self.freqs) ** .5
 
+        def with_context(self, ear):
+            """(B, L, ear_dim) -> (B, L, ear_dim * (1 + context)): each instant's code and those before it (zeros
+            before the song's start)."""
+            L = ear.shape[1]
+            return torch.cat([ear] + [nn.functional.pad(ear, (0, 0, j, 0))[:, :L] for j in range(1, self.config.context + 1)], 2)
+
         def write(self, ear, mask):
             """ear (B, L, ear_dim) codes heard, mask (B, L) the steps listened to -> (W (B, value+1, 2K), G)."""
             B, L, _ = ear.shape
-            v = torch.cat([self.enc(ear), torch.ones(B, L, 1, device=ear.device)], 2) * mask[..., None]
+            v = torch.cat([self.enc(self.with_context(ear)), torch.ones(B, L, 1, device=ear.device)], 2) * mask[..., None]
             k = self.code(torch.arange(L, device=ear.device))
             W = torch.einsum("blv,lk->bvk", v, k)
             g = self.gen(ear)
@@ -412,7 +420,17 @@ class MemoryRuntime:
         pass
 
     def listen(self, ear_code):
-        v = np.append(self._mlp("enc", np.asarray(ear_code, np.float32)), np.float32(1.0)).astype(np.float32)
+        code = np.asarray(ear_code, np.float32)
+        wide = self.a[self._names("enc")[0] + ".w"].shape[1]
+        if wide > len(code):                             # a memory with context: the codes of the instants before
+            past = getattr(self, "_past", None)
+            if past is None or self.n == 0:
+                past = np.zeros(wide - len(code), np.float32)
+            x = np.concatenate([code, past])
+            self._past = x[:wide - len(code)]
+        else:
+            x = code
+        v = np.append(self._mlp("enc", x), np.float32(1.0)).astype(np.float32)
         self._V.append(v)
         self.phasor *= self.turn
         if self.n % 1000 == 999:
