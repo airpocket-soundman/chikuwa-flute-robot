@@ -32,7 +32,7 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from flute_rl.yamabiko.ear_nn import FRAME, Ear  # noqa: E402
+from flute_rl.yamabiko.ear_nn import FRAME, Ear, decode  # noqa: E402
 from flute_rl.yamabiko.ear_synth import phrase  # noqa: E402
 from flute_rl.yamabiko.profiles import load_profiles  # noqa: E402
 from flute_rl.yamabiko.residual_numpy import WithValve, runtime_for  # noqa: E402
@@ -60,13 +60,14 @@ def settled(c, v):
 REST_BINS = ((0, 60), (60, 120), (120, 250), (250, 10 ** 6))     # ms
 
 
-def musical(emitted, sounded, ref_c, ref_v, onset=8, slack=6):
+def musical(emitted, sounded, ref_c, ref_v, onset=8, slack=6, edge=6):
     """The whole song, not only its settled notes.  ``note_hit``: of the score's sounding steps from ``onset``
     steps (80 ms) into each note, the share where the flute sounds within 25 cent (silent counts as a miss);
     ``note_hit_in_key`` the same after the play's median error; ``sound_in_notes`` and ``silence_in_rests``: the
     share of the notes' time the flute sounds and of the rests' (between two notes) it is silent; ``rests``:
     (length ms, kept) of every rest between two notes - kept when the flute was silent at some step of it,
-    +-``slack`` steps."""
+    +-``slack`` steps; ``rest_sound``: the share of the rests' time the flute sounds in their first ``edge`` steps
+    (the note before runs on), in their middle and in their last ``edge`` steps (the next note starts early)."""
     n = min(len(emitted), len(ref_c))
     e = np.full(len(ref_c), np.nan); e[:n] = emitted[:n]
     s = np.zeros(len(ref_c), bool); s[:n] = np.asarray(sounded[:n], bool)
@@ -80,13 +81,16 @@ def musical(emitted, sounded, ref_c, ref_v, onset=8, slack=6):
     med = np.median(err[late & s]) if (late & s).any() else 0.0
     rests = [(int(a1 - b0) * 10, bool((~s[max(b0 - slack, 0):a1 + slack]).any())) for (_, b0), (a1, _) in zip(notes[:-1], notes[1:])]
     inner = np.zeros(len(ref_c), bool)
+    where = np.zeros(3)                                            # sounding steps in the rests: head, middle, tail
     for (_, b0), (a1, _) in zip(notes[:-1], notes[1:]):
         inner[b0:a1] = True
+        h = min(edge, (a1 - b0) // 2)
+        where += s[b0:b0 + h].sum(), s[b0 + h:a1 - h].sum(), s[a1 - h:a1].sum()
     return {"note_hit": float(np.mean(s[late] & (np.abs(err[late]) <= 25))) if late.any() else 0.0,
             "note_hit_in_key": float(np.mean(s[late] & (np.abs(err[late] - med) <= 25))) if late.any() else 0.0,
             "sound_in_notes": float(s[ref_v].mean()) if ref_v.any() else 0.0,
             "silence_in_rests": float((~s[inner]).mean()) if inner.any() else float("nan"),
-            "rests": rests}
+            "rest_sound": (where / max(inner.sum(), 1)).tolist(), "rests": rests}
 
 
 def framed(c, v):
@@ -279,11 +283,21 @@ def main():
         should_end = LEAD_STEPS + int(np.flatnonzero(t[1])[-1]) + 1 + TAIL_STEPS
         # the memory recalled as one array (step6/7's copy) from the same listening
         listened = copy.deepcopy(step8); listened.reset()
+        ear_p, ear_run = [], listened.ear._run                    # what the ear said at each of its steps
+
+        def spy(x):
+            out = ear_run(x)
+            ear_p.append(float(np.ravel(decode(*out[0], listened.ear.low_cents)[1])[0]))
+            return out
+        listened.ear._run = spy
         for i, f in enumerate(frames):
             listened.tick(f, button=1 if i == 0 else 0)
         mem = listened.memory
         rec = np.repeat(np.array([mem.recall(i) for i in range(mem.n)]), step8.k, 0)   # in 10 ms steps
         arr_c, arr_v = framed(rec[:, 0], rec[:, 1] >= .5)
+        ear_v = np.repeat(np.array(ear_p) >= .5, step8.k)[:len(t[1])]
+        ear_v = framed(t[0], np.r_[ear_v, np.zeros(len(t[1]) - len(ear_v), bool)])[1]
+        ear_m = musical(ref_c, ear_v, ref_c, ref_v)               # the ear's voicing alone: which rests it hears
         seed = 900 + len(rows)
         for r, rig in enumerate(rigs_around(constants, twin, args.rigs, seed=seed)):
             sound = FluteSound(rig, np.random.default_rng(seed * 100 + r), args.domain, bank, level)                 if args.hear == "sound" else None
@@ -298,6 +312,7 @@ def main():
                 outs[label] = [hits(q["emitted"], ref_c, keep) for q in played]
                 if label == "rule":
                     rule_m = [musical(np.asarray(q["emitted"], np.float64), q["sounding"], ref_c, ref_v) for q in played]
+            arr_m = musical(arr_c, arr_v, ref_c, ref_v)           # the recalled score itself: which rests it holds
             for k, (em, end_at, snd) in enumerate(runs):
                 h8 = hits(em, ref_c, keep)
                 m8 = musical(em, snd, ref_c, ref_v)
@@ -307,7 +322,8 @@ def main():
                              "rule_mae": outs["rule"][k][2], "rule_mae_in_key": outs["rule"][k][3],
                              "array_hit": outs["memory_array"][k][0], "array_in_key": outs["memory_array"][k][1],
                              "end_s": None if end_at is None else (end_at - should_end) / 100,
-                             **{f"step8_{q}": m8[q] for q in m8}, **{f"rule_{q}": rule_m[k][q] for q in rule_m[k]}})
+                             **{f"step8_{q}": m8[q] for q in m8}, **{f"rule_{q}": rule_m[k][q] for q in rule_m[k]},
+                             **{f"array_{q}": arr_m[q] for q in arr_m}, **{f"ear_{q}": ear_m[q] for q in ear_m}})
         last = rows[-1]
         print(f"{name}: step8 {last['step8_hit']:.2f}/{last['step8_in_key']:.2f}  rule {last['rule_hit']:.2f}/"
               f"{last['rule_in_key']:.2f}  array {last['array_hit']:.2f}/{last['array_in_key']:.2f}  end {last['end_s']}",
@@ -319,9 +335,10 @@ def main():
     if args.plays > 1:
         summary["per_play"] = {str(n): {k: float(np.mean([r[k] for r in rows if r["play"] == n])) for k in keys}
                                for n in range(1, args.plays + 1)}
-    for who in ("step8", "rule"):
+    for who in ("step8", "rule", "array", "ear"):
         for q in ("note_hit", "note_hit_in_key", "sound_in_notes", "silence_in_rests"):
             summary[f"{who}_{q}"] = float(np.nanmean([r[f"{who}_{q}"] for r in rows]))
+        summary[f"{who}_rest_sound"] = np.mean([r[f"{who}_rest_sound"] for r in rows], 0).tolist()
         rests = [x for r in rows for x in r[f"{who}_rests"]]
         summary[f"{who}_rests_kept"] = {f"{a}-{b if b < 10 ** 6 else ''}": [int(sum(a <= ms < b for ms, _ in rests)),
                                                                           float(np.mean([k for ms, k in rests if a <= ms < b] or [np.nan]))]
