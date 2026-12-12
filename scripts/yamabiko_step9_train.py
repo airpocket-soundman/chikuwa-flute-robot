@@ -188,6 +188,18 @@ class Step9:
         ear, target, voice, mask = make_batch(items, self.dev)
         n = mask.sum(1).long()
         cents, p, raw, vlog = self.recall(ear, mask)
+        truth = getattr(self, "truth", ())              # --truth: parts' outputs swapped for the score (evaluation)
+        if truth:
+            sung = (voice > .5) & mask.bool()
+            if "pitch" in truth:                        # the score's pitch, held through the rests as the hold does
+                at = torch.where(sung, torch.arange(sung.shape[1], device=sung.device)[None], -1).cummax(1)[0]
+                at = torch.where(at < 0, sung.float().argmax(1)[:, None], at)
+                cents = target.gather(1, at)
+            elif "key" in truth:                        # the key that fits best: the median error taken out
+                err = torch.where(sung, target - cents, torch.nan)
+                cents = cents + torch.nan_to_num(err.nanmedian(1)[0])[:, None]
+            if "voice" in truth:
+                p = sung.to(p.dtype)
         in_c, inside = laid_out(cents, n, self.lead, self.tail)
         in_p, _ = laid_out(p, n, self.lead, self.tail)
         in_v = (in_p >= .5) & inside
@@ -288,6 +300,8 @@ class Step9:
                 estimate = actuator.motor.step(estimate, pwm, twin)
                 emitted, sounding = plant.flute(state, (air >= .5).to(dtype), rigs)
                 heard, valid, heard_state = listener.step(emitted, sounding, rigs, heard_state, generator)
+                if "hearing" in truth:                  # heard at once and exactly
+                    heard, valid = emitted, sounding
                 valid = valid.to(dtype)
                 if sc is not None:
                     code = listener.code.to(dtype) if self.args.hearing_grad else listener.code.detach().to(dtype)
@@ -423,6 +437,10 @@ def main():
                     help="memory, key and hold move only every this many steps, on the gradient gathered over them "
                          "(the key's gradient flips its sign from batch to batch)")
     ap.add_argument("--eval-only", action="store_true", help="score the base (or --init) on the held-out songs and stop")
+    ap.add_argument("--truth", nargs="*", default=[], metavar="PARTS",
+                    help="with --eval-only: score again with these outputs swapped for the score's own, each a "
+                         "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
+                         "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--batch", type=int, default=32)
@@ -522,6 +540,11 @@ def main():
     report = {"config": vars(args), "before": evaluate()}
     print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
     if args.eval_only:
+        for names in args.truth:                    # the same songs with these parts' outputs swapped for the score
+            model.truth = tuple(names.split(","))
+            report[f"truth:{names}"] = evaluate()
+            print(f"truth {names}: {report[f'truth:{names}']}  {time.time() - started:.0f}s", flush=True)
+        model.truth = ()
         out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
         out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         return
