@@ -417,6 +417,9 @@ def main():
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
     ap.add_argument("--memory-weight", type=float, default=0.0)
+    ap.add_argument("--memory-floor", type=float, default=0.0,
+                    help="with --memory-weight: the organ's loss counts only above this value (a floor it must not "
+                         "fall under; above it the played pitch alone says which way)")
     ap.add_argument("--onset-weight", type=float, default=0.0,
                     help="the pitch loss on the notes' unsettled beginnings too, at this weight (the hold's signal)")
     ap.add_argument("--pitch-weight", type=float, default=1.0, help="the weight of the pitch loss (0 with --probe: the voice's gradient alone)")
@@ -579,8 +582,10 @@ def main():
             opt_up.zero_grad(set_to_none=True)
         pitch, ref_c, keep, air, ref_v, inside, mem, stats = model.play(chosen, rigs, gen, model.plant, train=True,
                                                                         truncate=args.truncate, voice_weight=args.voice_weight)
-        if args.memory_weight:
-            (args.memory_weight * memory_loss(*mem)).backward()
+        if args.memory_weight:                      # the upstream organ's own measure beside the played pitch:
+            lm = memory_loss(*mem)                  # as a pull towards it, or (--memory-floor) only a penalty while
+            stats["organ"] = float(lm)              # it is worse than the floor
+            (args.memory_weight * (F.relu(lm - args.memory_floor) if args.memory_floor else lm)).backward()
         del mem
         norms = model.grad_norms()
         if opt_up is None:
@@ -596,7 +601,8 @@ def main():
         log.append({"step": step, **stats, "hit": hit, "grad": norms})
         if step % args.log_every == 0 or step == 1:
             g = " ".join(f"{p}={norms[p]:.3g}" for p in model.parts)
-            print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f} hit {hit:.3f} grad {g}  "
+            organ = f" organ {stats['organ']:.4f}" if "organ" in stats else ""
+            print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f}{organ} hit {hit:.3f} grad {g}  "
                   f"{time.time() - started:.0f}s", flush=True)
         if step % args.eval_every == 0 or step == args.steps:
             s = evaluate()
