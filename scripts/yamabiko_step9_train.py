@@ -313,6 +313,7 @@ class Step9:
 
     def score(self, items, spread, chunk, truncate):
         hits, keyed, maes, voiced, heard_hits = [], [], [], [], []
+        offsets = []
         note_hits, sound, silence, rests = [], [], [], {"0-60": [], "60-120": [], "120-": []}
         with torch.no_grad():
             for i in range(0, len(items), chunk):
@@ -330,6 +331,7 @@ class Step9:
                     ka = k & (air[b] >= .5)                 # only where the air flows: what the simulator scores
                     heard_hits.append(float(((err[b][ka]).abs() <= 25).float().mean()) if ka.sum() >= 10 else float("nan"))
                     keyed.append(float(((e - e.median()).abs() <= 25).float().mean()))
+                    offsets.append(abs(float(e.median())))  # how far the whole song is off (cent)
                     maes.append(float(e.abs().mean()))
                     ins = inside[b]
                     on = air[b] >= .5                       # as yamabiko_step8_sim.py's musical(): a silent note
@@ -349,6 +351,7 @@ class Step9:
                         rests["0-60" if ms <= 60 else "60-120" if ms <= 120 else "120-"].append(float(not o[i0:i1].all()))
                     voiced.append(float(((air[b][ins] >= .5) == ref_v[b][ins]).float().mean()))
         return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
+                "offset": float(np.mean(offsets)),
                 "air_follows_score": float(np.mean(voiced)), "hit_sounding": float(np.nanmean(heard_hits)),
                 "sounding_share": float(np.mean([0.0 if np.isnan(h) else 1.0 for h in heard_hits])), "songs": len(hits),
                 "note_hit": float(np.mean(note_hits)), "sound_in_notes": float(np.mean(sound)),
