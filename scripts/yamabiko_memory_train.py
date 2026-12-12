@@ -310,6 +310,8 @@ def main():
                     help="tf: the memory as a Transformer (flute_rl/yamabiko/tf_memory.py; with --rule-key; PyTorch only)")
     ap.add_argument("--tf", nargs=4, type=int, default=[128, 2, 2, 64], metavar=("D", "WRITE", "READ", "BLOCK"),
                     help="--arch tf: the stream's width, the writing's and the reading's layers, the writing's block")
+    ap.add_argument("--tf-embed", type=int, default=0,
+                    help="--arch tf: the ear's codes enter through an MLP of this width (0: one linear layer)")
     ap.add_argument("--read-sample", type=int, default=0,
                     help="teach on this many instants of every batch, drawn anew each step (0: all; the Transformer's "
                          "reading of every instant against every instant heard is too large for 60 s songs)")
@@ -324,7 +326,7 @@ def main():
     if tf:
         from flute_rl.yamabiko.tf_memory import TFMemoryConfig, torch_model as tf_model
         d, w, r, b = args.tf
-        config = TFMemoryConfig(**init["config"]) if init else TFMemoryConfig(d=d, layers=w, read_layers=r, block=b, step_s=.02)
+        config = TFMemoryConfig(**init["config"]) if init else TFMemoryConfig(d=d, layers=w, read_layers=r, block=b, step_s=.02, embed=args.tf_embed, hidden=2 * d)
     elif init:
         config = MemoryConfig(**init["config"])
     if args.key_pct is not None:

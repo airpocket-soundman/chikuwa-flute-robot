@@ -46,7 +46,8 @@ class TFMemoryConfig:
     key_pct: float = 0.8
     key2_bins: int = 1           # (the training script's sign that read_song is the reader)
     step_s: float = 0.02
-    context: int = 0
+    context: int = 0             # a token also gets the ear's codes of this many instants before
+    embed: int = 0               # > 0: the ear's codes enter through an MLP of this width (0: one linear layer)
     arch: str = "tf"
 
 
@@ -119,7 +120,9 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
             self.config = cfg
             freqs = np.random.default_rng(cfg.seed).uniform(0.0, cfg.max_hz, cfg.keys)
             self.register_buffer("freqs", torch.tensor(freqs, dtype=torch.float32))
-            self.inp = nn.Linear(cfg.ear_dim, cfg.d)
+            wide = cfg.ear_dim * (1 + cfg.context)
+            self.inp = (nn.Sequential(nn.Linear(wide, cfg.embed), nn.ReLU(), nn.Linear(cfg.embed, cfg.d)) if cfg.embed
+                        else nn.Linear(wide, cfg.d))
             self.at_w, self.at_r = nn.Linear(2 * cfg.keys, cfg.d), nn.Linear(2 * cfg.keys, cfg.d)
             self.writes = nn.ModuleList(Write(cfg) for _ in range(cfg.layers))
             self.reads = nn.ModuleList(Read(cfg) for _ in range(cfg.read_layers))
@@ -135,6 +138,8 @@ def torch_model(config: TFMemoryConfig = TFMemoryConfig()):
             """ear (B, L, ear_dim) codes heard, mask (B, L) the instants listened to -> ((tokens, mask), None)."""
             B, L, _ = ear.shape
             keep = mask > 0
+            if self.config.context:
+                ear = torch.cat([ear] + [F.pad(ear, (0, 0, j, 0))[:, :L] for j in range(1, self.config.context + 1)], 2)
             x = self.inp(ear) + self.at_w(self.code(torch.arange(L, device=ear.device)))[None]
             extra = -L % self.config.block
             x, kp = F.pad(x, (0, 0, 0, extra)), F.pad(keep, (0, extra))
