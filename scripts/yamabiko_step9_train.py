@@ -239,6 +239,7 @@ class Step9:
         pitch_weight = float(getattr(self.args, "pitch_weight", 1.0))
         n_onset = (ref_v & ~keep).sum().clamp_min(1)
         rest_weight = float(getattr(self.args, "rest_weight", 0.0) or 0.0)
+        local_weight = float(getattr(self.args, "local_weight", 0.0) or 0.0)
         w_voice = torch.ones_like(in_c)
         if rest_weight:                                 # the short rests' silent instants count more (as the valve
             r = int(self.args.rest_ticks)               # and the memory were taught by parts: a note within r ticks
@@ -269,6 +270,21 @@ class Step9:
                 if loss.requires_grad:
                     loss.backward(retain_graph=True)
                 stats["play"] += float(lp)
+                if local_weight:                        # each playing organ's own measure, against what IT was asked
+                    la = F.smooth_l1_loss(pw[k] / 100, in_c.detach()[:, t0:t1][k] / 100, beta=.25,   # (not the score):
+                                          reduction="sum") / n_keep                                 # the commanded pitch
+                    i = inside[:, t0:t1]                                                            # played, the
+                    lo = F.binary_cross_entropy(aw[i].clamp(1e-5, 1 - 1e-5), in_v[:, t0:t1][i].to(dtype),   # commanded
+                                                reduction="sum") / n_in                             # voice sounded;
+                    for part, l in (("actuator", la), ("valve", lo)):       # its gradient only to that organ's weights
+                        qs = [q for q in self.part(part) if q.requires_grad]
+                        if qs and l.requires_grad:
+                            for q, g in zip(qs, torch.autograd.grad(local_weight * l, qs, retain_graph=True,
+                                                                    allow_unused=True)):
+                                if g is not None:
+                                    q.grad = g if q.grad is None else q.grad + g
+                    stats["local_a"] = stats.get("local_a", 0.0) + float(la)
+                    stats["local_v"] = stats.get("local_v", 0.0) + float(lo)
             pitch_all.append(pw.detach()); air_all.append(aw.detach())
             w_pitch.clear(); w_air.clear()
 
@@ -417,6 +433,10 @@ def main():
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
     ap.add_argument("--memory-weight", type=float, default=0.0)
+    ap.add_argument("--local-weight", type=float, default=0.0,
+                    help="the playing organs' own measures beside the whole's: the actuator by the pitch it was asked "
+                         "(the recalled one, not the score), the valve by the voice it was asked; each one's gradient "
+                         "goes to that organ's weights alone")
     ap.add_argument("--memory-floor", type=float, default=0.0,
                     help="with --memory-weight: the organ's loss counts only above this value (a floor it must not "
                          "fall under; above it the played pitch alone says which way)")
@@ -602,6 +622,8 @@ def main():
         if step % args.log_every == 0 or step == 1:
             g = " ".join(f"{p}={norms[p]:.3g}" for p in model.parts)
             organ = f" organ {stats['organ']:.4f}" if "organ" in stats else ""
+            if "local_a" in stats:
+                organ += f" local {stats['local_a']:.4f}/{stats['local_v']:.4f}"
             print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f}{organ} hit {hit:.3f} grad {g}  "
                   f"{time.time() - started:.0f}s", flush=True)
         if step % args.eval_every == 0 or step == args.steps:
