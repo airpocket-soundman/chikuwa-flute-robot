@@ -52,6 +52,15 @@
 //   'F' + on(u8) + duty(u16, 0..1000)                                 fan
 //   'K' + open(u16) + closed(u16) + move_ms(u16)                      servo pulses of the valve [us, 500..2500]
 //   'L' + max_pwm(u16, 0..1000)                                       limit of |pwm|
+//   with ACT_STEPPER, for the stepper that is to replace the DC actuator (stepper.h, docs/stepper.md):
+//   'M' + pos(u16, 0..1000 of the stroke) + flags(u8: 1 valve open)   where the plunger is to stand, every
+//                                                                      control step, in place of 'C'
+//   'H'                                                               find home: drive into the home stop
+//   'Z' + stroke(u16) + vel(u16) + accel(u16)                         stroke [microsteps], top speed
+//                                                                      [microsteps/s], acceleration
+//                                                                      [microsteps/s per ms]; 0 keeps one
+//   and the status carries act_pos(i16, 0..1000 of the stroke, -1 before home is found) after cmd_age_ms,
+//   with flags 32 home found and 64 homing.
 //   'U' + offset(u16) + data(32 bytes)                                 a piece of the next panel page
 //   'V' + length(u16) + version(u16)                                   the panel page is complete: show it
 // MCU -> Linux also:
@@ -293,6 +302,10 @@ static uint32_t timer_clk(bool apb2) {
   return 2u * hclk / (1u << (ppre - 3));
 }
 
+// The stepper that is to replace the brushed DC actuator (2026-12-14).  Nothing of it is built unless
+// ACT_STEPPER is defined; see mcu/yamabiko_fw/stepper.h and docs/stepper.md.
+#include "stepper.h"
+
 static void act_setup() {
   RCC->AHB2ENR1 |= RCC_AHB2ENR1_GPIOBEN;
   RCC->APB1ENR1 |= RCC_APB1ENR1_TIM4EN;
@@ -436,6 +449,9 @@ static void io_setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_TACH), tach_isr, FALLING);
   analogReadResolution(12);
   act_setup();
+#ifdef ACT_STEPPER
+  step_setup();
+#endif
   fan_setup();
   act_set(0, false);
   fan_set(false, 0);
@@ -493,6 +509,9 @@ struct __attribute__((packed)) Status {
   uint8_t buttons, flags;
   int16_t pwm, servo_pos;
   uint16_t cmd_age_ms;
+#ifdef ACT_STEPPER
+  int16_t act_pos;                               // 0..1000 of the stroke (-1 before home is found)
+#endif
 };
 
 static void send_status(uint32_t now) {
@@ -505,6 +524,10 @@ static void send_status(uint32_t now) {
   s.buttons = btn_presses;
   s.flags = (btn_stable ? 0 : 1) | (valve_open ? 2 : 0) | (fan_on ? 4 : 0) | (cmd_timed_out ? 8 : 0)
             | (servo_live ? 0 : 16);                 // 16: the servo line is idle (FLAG_SERVO_SILENT)
+#ifdef ACT_STEPPER
+  s.flags |= (step_homed ? 32 : 0) | (step_homing ? 64 : 0);
+  s.act_pos = step_homed ? (int16_t)((int32_t)step_pos * 1000 / (int32_t)step_stroke) : (int16_t)-1;
+#endif
   s.pwm = act_brake ? 0 : act_pwm;
   s.servo_pos = (int16_t)(servo_us + 0.5f);
   uint32_t age = now - last_cmd_ms;
@@ -540,6 +563,11 @@ static uint8_t cmd_len(uint8_t c) {
     case 'F': return 4;
     case 'K': return 7;
     case 'L': return 3;
+#ifdef ACT_STEPPER
+    case 'M': return 4;
+    case 'H': return 1;
+    case 'Z': return 7;
+#endif
     case 'U': return 3 + PANEL_CHUNK;
     case 'V': return 5;
     case 'S': case 'X': case 'i': return 1;
@@ -553,6 +581,26 @@ static void run_cmd(const uint8_t *b) {
     pong_frame = frames_now();
     memcpy(&pong_token, b + 1, 4);
     send_pong();                                 // between packets, never inside one
+#ifdef ACT_STEPPER
+  } else if (c == 'M') {                         // where the plunger is to stand, 0..1000 of the stroke
+    uint16_t permille;
+    memcpy(&permille, b + 1, 2);
+    if (permille > 1000u) permille = 1000u;
+    step_command((int32_t)((uint32_t)permille * step_stroke / 1000u));
+    if (!servo_live && (step_target != step_pos || (b[3] & 1)))
+      servo_goal(valve_open ? valve_pos_open : valve_pos_closed, 0);
+    valve_set((b[3] & 1) != 0);
+  } else if (c == 'H') {
+    step_home();                                 // drive into the home stop and call that zero
+  } else if (c == 'Z') {                         // stroke [microsteps], top speed [microsteps/s],
+    uint16_t stroke, vel, accel;                 // acceleration [microsteps/s per ms]
+    memcpy(&stroke, b + 1, 2);
+    memcpy(&vel, b + 3, 2);
+    memcpy(&accel, b + 5, 2);
+    if (stroke) step_stroke = stroke;
+    if (vel) step_max_vel = vel;
+    if (accel) step_accel = accel;
+#endif
   } else if (c == 'C') {
     int16_t pwm;
     memcpy(&pwm, b + 1, 2);
@@ -635,6 +683,9 @@ static void io_tick() {
   uint32_t now = millis();
   if (!cmd_timed_out && now - last_cmd_ms > CMD_TIMEOUT_MS) {
     act_set(0, false);                         // the controller went quiet: stop and shut the air
+#ifdef ACT_STEPPER
+    step_safe();
+#endif
     valve_set(false);
     fan_set(false, 0);
     cmd_timed_out = true;
@@ -645,6 +696,10 @@ static void io_tick() {
   }                           // A play drives the plunger every step, so this never happens inside one.
   if (now == io_ms) return;
   io_ms = now;
+#ifdef ACT_STEPPER
+  step_tick();                                   // the ramp, and the pulses TIM5 counted in the last ms
+  if (step_vel != 0 || valve_open) last_active_ms = now;
+#endif
   servo_tick();
   uint32_t mv = (uint32_t)analogRead(A0) * SENSE_MV_FULL / 4095u;
   sense_sum += mv;
