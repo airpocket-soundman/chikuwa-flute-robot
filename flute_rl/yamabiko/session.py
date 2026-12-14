@@ -20,7 +20,10 @@ from ..sim import DT
 from ..targets import make_target, sample_level
 from .rig import NOMINAL, Rig, RigParams
 
-HOME_STEPS = 100    # 1 s pulling out against the end stop covers the whole stroke
+HOME_STEPS = 160    # 1.6 s pulling in against the home stop: the first rig's whole stroke takes 1.41 s at full
+                    # PWM (measured 2026-12-09), and a motor change can make it slower still.  On the rig,
+                    # home_rig below stops as soon as the end switch cuts the current instead of waiting this out
+MOVING_MV = 3       # motor current at or below this (0.1 ohm in the driver's GND leg): the end switch cut it
 AIM_LEAD = 5        # nominal command delay + velocity lag + 1 [steps]
 VALVE_OPEN_LEAD = NOMINAL["valve_delay"] + int(round(NOMINAL["onset_s"] / DT)) - 1  # valve opens this early
 VALVE_CLOSE_LEAD = NOMINAL["valve_delay"]
@@ -52,6 +55,30 @@ class Schedule:
                         np.tile(self.aim, (reps, 1)), np.tile(self.valve, (reps, 1)),
                         np.tile(self.first, (reps, 1)), self.k)
 
+
+
+def home_rig(rig, steps: int = HOME_STEPS, pwm: float = -1.0) -> int:
+    """Pull the plunger to the home stop, and stop as soon as the end switch cuts the motor current.
+
+    A fixed number of steps is wrong whenever the motor is changed: the rig's stroke took under 1 s with the
+    first motor and takes 1.41 s with the one fitted on 2026-12-09, so a play that homed for 1 s began from
+    wherever the plunger happened to stand.  Rigs without a current sense (the simulator) home for ``steps``.
+    Returns the steps taken.
+    """
+    import numpy as np
+
+    out, valve = np.array([float(pwm)]), np.array([False])
+    moving = False
+    for k in range(steps):
+        rig.step(out, valve)
+        log = getattr(rig, "log", None)
+        mv = log["isense_mv"][-1] if log and log.get("isense_mv") else None
+        if mv is None or mv < 0:
+            continue                                   # no current sense: home for the whole time
+        moving = moving or mv > MOVING_MV
+        if k > 20 and moving and mv <= MOVING_MV:
+            return k + 1
+    return steps
 
 def make_schedule(pieces: list[list[np.ndarray]]) -> Schedule:
     """pieces[k][i]: target of song k for rig i. Songs are padded with rests to a common length."""

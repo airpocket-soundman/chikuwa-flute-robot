@@ -24,6 +24,8 @@
 // closed, the pulse widths are set with 'K' and the pulse moves from one to the other over move_ms.
 // A command that does not come again within CMD_TIMEOUT_MS stops the actuator (coast), shuts the valve
 // and stops the fan: a crashed controller must not leave the plunger driving or the air blowing.
+// Once the plunger and the valve have both been still for SERVO_RELEASE_MS the servo pulse stops as well
+// (flag 16): the shut valve needs no holding, and the SG90 stops buzzing and warming between plays.
 //
 // Link protocol, little endian. MCU -> Linux, every packet:
 //   A5 5B type len(u16) payload[len] crc(u16)      crc = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) of
@@ -87,6 +89,8 @@
 #define ACT_HZ 20000u
 #define FAN_HZ 25000u
 #define CMD_TIMEOUT_MS 100u
+#define SERVO_RELEASE_MS 1000u          // the plunger and the valve still this long: stop the servo pulse,
+                                        // so the SG90 stops holding the shut valve against its gearbox
 #define SERVO_US_MIN 500u
 #define SERVO_US_MAX 2500u
 #define STATUS_MS 10u
@@ -250,6 +254,8 @@ static bool act_brake, valve_open, fan_on, cmd_timed_out = true;
 static uint16_t max_pwm = 1000, fan_duty;
 static uint32_t last_cmd_ms;
 static uint16_t valve_pos_open = 1800, valve_pos_closed = 1200, valve_move_ms = 150;   // [us], [ms]
+static bool servo_live;                      // the servo gets pulses (it holds its position)
+static uint32_t last_active_ms;              // last time the plunger drove or the valve was open
 
 static volatile uint32_t tach_pulses;
 static uint32_t tach_last, rpm_ms;
@@ -382,7 +388,16 @@ static uint16_t servo_clamp(uint16_t us) {
   return us < SERVO_US_MIN ? SERVO_US_MIN : (us > SERVO_US_MAX ? SERVO_US_MAX : us);
 }
 
+static void servo_release() {
+  // Stop the pulse: the line idles and the SG90 goes limp instead of holding the valve against its gearbox.
+  // Only while the controller is quiet (the watchdog has shut everything), never during a play.
+  servo_live = false;
+  servo_us = servo_goal_us = servo_step_us = 0.0f;
+  TIM16->CCR1 = 0;
+}
+
 static void servo_goal(uint16_t us, uint16_t ms) {   // move linearly to `us` over `ms`
+  servo_live = true;
   servo_goal_us = servo_clamp(us);
   if (servo_us == 0.0f || ms == 0) {
     servo_us = servo_goal_us;
@@ -430,6 +445,14 @@ static void io_setup() {
 
 // ---- link -------------------------------------------------------------------------
 
+static uint16_t crc16(uint16_t crc, const uint8_t *p, uint16_t n) {   // CRC-16/CCITT-FALSE, poly 0x1021
+  while (n--) {
+    crc ^= (uint16_t)(*p++) << 8;
+    for (uint8_t k = 0; k < 8; k++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+  }
+  return crc;
+}
+
 static void send_packet(uint8_t type, const uint8_t *a, uint16_t na, const uint8_t *b, uint16_t nb) {
   uint8_t head[5] = {0xA5, 0x5B, type, (uint8_t)((na + nb) & 0xFF), (uint8_t)((na + nb) >> 8)};
   uint16_t crc = crc16(0xFFFF, head + 2, 3);
@@ -444,14 +467,6 @@ static void send_packet(uint8_t type, const uint8_t *a, uint16_t na, const uint8
 
 static void send_text(const char *s) {
   send_packet('T', (const uint8_t *)s, strlen(s), nullptr, 0);
-}
-
-static uint16_t crc16(uint16_t crc, const uint8_t *p, uint16_t n) {   // CRC-16/CCITT-FALSE, poly 0x1021
-  while (n--) {
-    crc ^= (uint16_t)(*p++) << 8;
-    for (uint8_t k = 0; k < 8; k++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
-  }
-  return crc;
 }
 
 static void send_pong() {
@@ -488,7 +503,8 @@ static void send_status(uint32_t now) {
   s.isense_peak_mv = sense_peak_mv;
   s.fan_rpm = fan_rpm;
   s.buttons = btn_presses;
-  s.flags = (btn_stable ? 0 : 1) | (valve_open ? 2 : 0) | (fan_on ? 4 : 0) | (cmd_timed_out ? 8 : 0);
+  s.flags = (btn_stable ? 0 : 1) | (valve_open ? 2 : 0) | (fan_on ? 4 : 0) | (cmd_timed_out ? 8 : 0)
+            | (servo_live ? 0 : 16);                 // 16: the servo line is idle (FLAG_SERVO_SILENT)
   s.pwm = act_brake ? 0 : act_pwm;
   s.servo_pos = (int16_t)(servo_us + 0.5f);
   uint32_t age = now - last_cmd_ms;
@@ -541,6 +557,8 @@ static void run_cmd(const uint8_t *b) {
     int16_t pwm;
     memcpy(&pwm, b + 1, 2);
     act_set(pwm, (b[3] & 2) != 0);
+    if (!servo_live && (pwm != 0 || (b[3] & 1)))       // work is asked for: the servo holds again, where it
+      servo_goal(valve_open ? valve_pos_open : valve_pos_closed, 0);   // stands, so valve_set ramps as always
     valve_set((b[3] & 1) != 0);
     last_cmd_ms = millis();
     cmd_timed_out = false;
@@ -621,6 +639,10 @@ static void io_tick() {
     fan_set(false, 0);
     cmd_timed_out = true;
   }
+  if (act_pwm != 0 || valve_open) last_active_ms = now;
+  if (servo_live && now - last_active_ms > SERVO_RELEASE_MS) {
+    servo_release();          // nothing has moved for a second: the valve is shut, so let the servo go.
+  }                           // A play drives the plunger every step, so this never happens inside one.
   if (now == io_ms) return;
   io_ms = now;
   servo_tick();
