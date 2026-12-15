@@ -202,6 +202,15 @@ class Step9:
                 p = sung.to(p.dtype)
         in_c, inside = laid_out(cents, n, self.lead, self.tail)
         in_p, _ = laid_out(p, n, self.lead, self.tail)
+        roots = []                                      # train: the windows' gradients gathered where the score
+        if train and self.shortcut is None:             # enters the play, and sent back through the memory, the key
+            for x in (in_c, in_p):                      # and the hold once at the end (the same sum as a backward
+                if x.requires_grad:                     # through them at every window, at a fraction of the time)
+                    roots.append((x, x.detach().requires_grad_(True)))
+            if roots and roots[0][0] is in_c:
+                in_c = roots[0][1]
+            if roots and roots[-1][0] is in_p:
+                in_p = roots[-1][1]
         in_v = (in_p >= .5) & inside
         in_s = in_p * inside
         ref_c, _ = laid_out(target, n, self.lead, self.tail)
@@ -324,6 +333,9 @@ class Step9:
                 emit = emit + emitted
             w_pitch.append(emit / self.k); w_air.append(air_sum / self.k)
         close(t0, T)
+        roots = [(x, leaf.grad) for x, leaf in roots if leaf.grad is not None]
+        if roots:
+            torch.autograd.backward([x for x, _ in roots], [g for _, g in roots], retain_graph=True)
         return (torch.cat(pitch_all, 1), ref_c, keep, torch.cat(air_all, 1), ref_v, inside,
                 (cents, vlog, target, voice, mask), stats)
 
