@@ -111,6 +111,11 @@ class Step9:
         self.eval_plant = DifferentiableMotorFlute(PhysicalPlantConfig.named(plant_name, **extra))
         self.actuator = NNTwinPerformer.from_checkpoint(torch.load(args.actuator, map_location=dev, weights_only=False),
                                                         self.eval_plant, dev)
+        wide = int(getattr(args, "actuator_hidden", 0) or 0)
+        if wide and wide != self.actuator.config.hidden:        # --actuator-hidden: the same actuator, wider, from random
+            import dataclasses
+            self.actuator = NNTwinPerformer(self.eval_plant,
+                                            dataclasses.replace(self.actuator.config, hidden=wide)).to(dev)
         self.valve = ValveNN.from_checkpoint(torch.load(args.valve, map_location=dev, weights_only=False),
                                              self.eval_plant.config.normalize, dev)
         self.k = self.actuator.config.tick
@@ -516,6 +521,8 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--actuator-hidden", type=int, default=0,
+                    help="the actuator's recurrent width (the checkpoint's by default); another width starts from random")
     ap.add_argument("--bound", type=int, default=0, metavar="ITERATIONS",
                     help="with --eval-only: what the instrument allows - the motor's command itself taught by the played "
                          "pitch for this many iterations a chunk (the score's pitch and voice given, heard exactly)")
