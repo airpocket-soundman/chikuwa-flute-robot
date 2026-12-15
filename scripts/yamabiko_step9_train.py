@@ -297,6 +297,7 @@ class Step9:
             pitch_all.append(pw.detach()); air_all.append(aw.detach())
             w_pitch.clear(); w_air.clear()
 
+        command, played = getattr(self, "command", None), getattr(self, "played", None)
         t0 = 0
         for t in range(T):
             if truncate and t and t % truncate == 0:
@@ -309,6 +310,10 @@ class Step9:
             xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
             if sc is None:
                 pwm, fast = actuator.act(xa, fast)
+                if command is not None:                 # --bound: the motor's command given tick by tick
+                    pwm = torch.tanh(command[:, t])
+                if played is not None:
+                    played.append(pwm.detach())
                 p_open, h = valve.step(valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev), h)
             else:                                       # as act and step, the shortcuts added before the tanh
                 da, dv = sc(hid[:, t], hid[:, min(t + AHEAD, T - 1)], code)
@@ -339,7 +344,37 @@ class Step9:
         return (torch.cat(pitch_all, 1), ref_c, keep, torch.cat(air_all, 1), ref_v, inside,
                 (cents, vlog, target, voice, mask), stats)
 
-    def score(self, items, spread, chunk, truncate):
+    def bound(self, items, spread, chunk, truncate, iters, lr):
+        """What the instrument allows: for every chunk of ``score``'s songs on ``score``'s rigs, the motor's command
+        itself (one number a tick, a song) taught by the played pitch from the actuator's own play.  Returns the
+        commands by chunk for ``score``."""
+        commands = {}
+        for q in (q for m in self.modules().values() for q in m.parameters()):
+            q.requires_grad_(False)
+        for i in range(0, len(items), chunk):
+            part = items[i:i + chunk]
+            rigs = rigs_around(self.twin, len(part), spread, torch.Generator(self.dev).manual_seed(7777 + i))
+            self.command, self.played = None, []
+            with torch.no_grad():
+                self.play(part, rigs, torch.Generator(self.dev).manual_seed(i), self.eval_plant, truncate=truncate)
+            c = torch.atanh(torch.stack(self.played, 1).clamp(-.999, .999)).requires_grad_(True)
+            self.played = None
+            opt, best = torch.optim.Adam([c], lr=lr), (float("inf"), None)
+            for it in range(iters):
+                opt.zero_grad(set_to_none=True)
+                self.command = c
+                *_, stats = self.play(part, rigs, torch.Generator(self.dev).manual_seed(i), self.plant, train=True,
+                                      truncate=truncate)
+                if stats["play"] < best[0]:             # the loss is of the command before this step
+                    best = (stats["play"], c.detach().clone())
+                opt.step()
+                if it == 0 or (it + 1) % 50 == 0:
+                    print(f"bound chunk {i} iteration {it + 1}: play {stats['play']:.4f} best {best[0]:.4f}", flush=True)
+            commands[i] = best[1]
+        self.command = None
+        return commands
+
+    def score(self, items, spread, chunk, truncate, commands=None):
         hits, keyed, maes, voiced, heard_hits = [], [], [], [], []
         offsets = []
         note_hits, sound, silence, rests = [], [], [], {"0-60": [], "60-120": [], "120-": []}
@@ -347,6 +382,7 @@ class Step9:
             for i in range(0, len(items), chunk):
                 part = items[i:i + chunk]
                 rigs = rigs_around(self.twin, len(part), spread, torch.Generator(self.dev).manual_seed(7777 + i))
+                self.command = commands[i] if commands is not None else None
                 pitch, ref_c, keep, air, ref_v, inside, _, _ = self.play(part, rigs, torch.Generator(self.dev).manual_seed(i),
                                                                         self.eval_plant, truncate=truncate)
                 err = pitch - ref_c
@@ -378,6 +414,7 @@ class Step9:
                         ms = (i1 - i0) * 10 * self.k
                         rests["0-60" if ms <= 60 else "60-120" if ms <= 120 else "120-"].append(float(not o[i0:i1].all()))
                     voiced.append(float(((air[b][ins] >= .5) == ref_v[b][ins]).float().mean()))
+        self.command = None
         return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
                 "offset": float(np.mean(offsets)),
                 "air_follows_score": float(np.mean(voiced)), "hit_sounding": float(np.nanmean(heard_hits)),
@@ -479,6 +516,10 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--bound", type=int, default=0, metavar="ITERATIONS",
+                    help="with --eval-only: what the instrument allows - the motor's command itself taught by the played "
+                         "pitch for this many iterations a chunk (the score's pitch and voice given, heard exactly)")
+    ap.add_argument("--bound-lr", type=float, default=0.005)
     ap.add_argument("--truncate", type=int, default=50)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--batch", type=int, default=32)
@@ -582,6 +623,13 @@ def main():
             model.truth = tuple(names.split(","))
             report[f"truth:{names}"] = evaluate()
             print(f"truth {names}: {report[f'truth:{names}']}  {time.time() - started:.0f}s", flush=True)
+        if args.bound:                              # what the instrument allows: the command itself taught, the
+            model.truth = ("pitch", "voice", "hearing")     # score's pitch and voice given, heard exactly
+            report["bound"] = {}
+            for name, items in (("synthetic", data["test"]), ("real", data["real_test"])):
+                commands = model.bound(items, args.spread, args.eval_chunk, args.truncate, args.bound, args.bound_lr)
+                report["bound"][name] = model.score(items, args.spread, args.eval_chunk, args.truncate, commands)
+            print(f"bound: {report['bound']}  {time.time() - started:.0f}s", flush=True)
         model.truth = ()
         out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
         out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
