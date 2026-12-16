@@ -248,6 +248,13 @@ class Step9:
         queue = [torch.zeros(B, device=device, dtype=dtype) for _ in range(plant.config.valve_delay_steps)]
         prev = torch.zeros(B, device=device, dtype=dtype)
         song = actuator.empty_song(B, T, device, dtype) if actuator.config.prev_play else None
+        record = getattr(self, "record", None)          # --practice: the play before of the same songs on the same
+        keeping = getattr(self, "keeping", False) and song is not None      # rigs, as step8's practice gave it
+        if song is not None and record is not None:
+            song = record
+            if actuator.config.record_keys and not song.get("recalled"):
+                song = actuator.recall_record(song)
+        rec_err, rec_valid, rec_pwm = [], [], []
         n_keep, n_in = keep.sum().clamp_min(1), inside.sum().clamp_min(1)
         onset_weight = float(getattr(self.args, "onset_weight", 0.0) or 0.0)
         pitch_weight = float(getattr(self.args, "pitch_weight", 1.0))
@@ -342,7 +349,14 @@ class Step9:
                     code = listener.code.to(dtype) if self.args.hearing_grad else listener.code.detach().to(dtype)
                 emit = emit + emitted
             w_pitch.append(emit / self.k); w_air.append(air_sum / self.k)
+            if keeping:
+                normalize = plant.config.normalize
+                rec_err.append(((normalize(heard) - normalize(in_c[:, t])) * valid).detach())
+                rec_valid.append(valid.detach()); rec_pwm.append(pwm.detach())
         close(t0, T)
+        if keeping:                                     # this play's record, for the next play (data, no grad)
+            self.record = {"err": torch.stack(rec_err, 1), "valid": torch.stack(rec_valid, 1),
+                           "pwm": torch.stack(rec_pwm, 1), "has": torch.ones(B, device=device, dtype=dtype)}
         roots = [(x, leaf.grad) for x, leaf in roots if leaf.grad is not None]
         if roots:
             torch.autograd.backward([x for x, _ in roots], [g for _, g in roots], retain_graph=True)
@@ -388,8 +402,15 @@ class Step9:
                 part = items[i:i + chunk]
                 rigs = rigs_around(self.twin, len(part), spread, torch.Generator(self.dev).manual_seed(7777 + i))
                 self.command = commands[i] if commands is not None else None
+                self.record = None
+                for again in range(int(getattr(self, "practice", 0) or 0), 0, -1):   # --practice: the plays before
+                    self.keeping = True
+                    self.play(part, rigs, torch.Generator(self.dev).manual_seed(i + 100000 * again), self.eval_plant,
+                              truncate=truncate)
+                self.keeping = False
                 pitch, ref_c, keep, air, ref_v, inside, _, _ = self.play(part, rigs, torch.Generator(self.dev).manual_seed(i),
                                                                         self.eval_plant, truncate=truncate)
+                self.record = None
                 err = pitch - ref_c
                 for b in range(len(part)):
                     k = keep[b]
@@ -516,6 +537,9 @@ def main():
     ap.add_argument("--upstream-every", type=int, default=1,
                     help="memory, key and hold move only every this many steps, on the gradient gathered over them "
                          "(the key's gradient flips its sign from batch to batch)")
+    ap.add_argument("--practice", type=int, default=0, help="the songs played this many times before the play that "
+                    "counts, each play reading the record of the one before (the pitch's error, heard or not, the "
+                    "command: step8's practice); in training one play before, for a random half of the songs")
     ap.add_argument("--eval-only", action="store_true", help="score the base (or --init) on the held-out songs and stop")
     ap.add_argument("--truth", nargs="*", default=[], metavar="PARTS",
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
@@ -551,6 +575,7 @@ def main():
     yamabiko_twin_finetune.SHIFTED["flute_offset_cents"] = args.offset_spread
     started = time.time()
     model = Step9(args, dev)
+    model.practice = args.practice
     if not model.profile.get("soft_hearing"):
         raise SystemExit(f"{args.base} does not hear with the ear's probability (soft_hearing): step9 starts from step8r4")
     cache = pathlib.Path(args.data)
@@ -667,6 +692,16 @@ def main():
         opt.zero_grad(set_to_none=True)
         if opt_up is not None and (step - 1) % args.upstream_every == 0:
             opt_up.zero_grad(set_to_none=True)
+        model.record = None
+        if args.practice:                           # one play before (no gradient through it), its record read by
+            model.keeping = True                    # a random half of the songs: a first play is still to be played
+            with torch.no_grad():
+                model.play(chosen, rigs, gen, model.plant, truncate=args.truncate)
+            model.keeping = False
+            if model.record is not None:
+                has = (torch.rand(args.batch, generator=gen, device=dev) < .5).to(model.record["err"].dtype)
+                model.record = {"err": model.record["err"] * has[:, None], "valid": model.record["valid"] * has[:, None],
+                                "pwm": model.record["pwm"] * has[:, None], "has": has}
         pitch, ref_c, keep, air, ref_v, inside, mem, stats = model.play(chosen, rigs, gen, model.plant, train=True,
                                                                         truncate=args.truncate, voice_weight=args.voice_weight)
         if args.memory_weight:                      # the upstream organ's own measure beside the played pitch:
@@ -674,6 +709,7 @@ def main():
             stats["organ"] = float(lm)              # it is worse than the floor
             (args.memory_weight * (F.relu(lm - args.memory_floor) if args.memory_floor else lm)).backward()
         del mem
+        model.record = None
         norms = model.grad_norms()
         if opt_up is None:
             torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
