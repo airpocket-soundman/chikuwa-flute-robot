@@ -695,8 +695,9 @@ def main():
         model.record = None
         if args.practice:                           # one play before (no gradient through it), its record read by
             model.keeping = True                    # a random half of the songs: a first play is still to be played
-            with torch.no_grad():
-                model.play(chosen, rigs, gen, model.plant, truncate=args.truncate)
+            with torch.no_grad():                   # (--practice 2 and more: one to N plays before, each reading the
+                for _ in range(int(rng.integers(1, args.practice + 1))):    # one before it, the number drawn anew)
+                    model.play(chosen, rigs, gen, model.plant, truncate=args.truncate)
             model.keeping = False
             if model.record is not None:
                 has = (torch.rand(args.batch, generator=gen, device=dev) < .5).to(model.record["err"].dtype)
