@@ -116,6 +116,8 @@ def main():
     ap.add_argument("--crops", type=int, default=2)
     ap.add_argument("--seconds", type=float, default=8.0)
     ap.add_argument("--plays", type=int, default=3)
+    ap.add_argument("--shuffle", type=int, default=None, help="the versions and stretches played in an order drawn "
+                    "with this seed (every version calibrated first), not version by version")
     args = ap.parse_args()
     profiles = load_profiles()
     songs = stretches(args.whistles, args.holdout, args.crops, args.seconds)
@@ -124,7 +126,8 @@ def main():
     work = ROOT / "runs" / "real" / "eval" / f"{stamp}_step8_rig"; work.mkdir(parents=True, exist_ok=True)
     rig = Remote(args.host, forward=False, timeout=30)
     rows = []
-    for step in args.steps:
+    cal = {}
+    for step in args.steps:                          # every version calibrated first, once
         p = profiles[step]
         step8 = bool(p.get("heads_path"))
         keys = ("ear_runtime", "memory_runtime", "runtime", "valve_runtime", "heads", "key_practice", "graph") if step8             else ("ear_runtime", "runtime", "valve_runtime")
@@ -135,9 +138,18 @@ def main():
                          fan=p.get("fan", .8), ear="nn",
                         ear_runtime=paths["ear_runtime"])
         shift = float(tune["shift_cents"]) if p.get("shift", True) is not False else 0.0   # see the profile
-        cfg = MemoryConfig(low=p.get("low_cents", -10.0), high=p.get("high_cents", 1200.0))
+        cal[step] = (p, step8, paths, shift)
         print(f"{step}: calibrated, home {tune['home_cents']:.0f} cent, shift {shift:+.0f}", flush=True)
-        for name, pcm, track in songs:
+    units = [(step, song) for step in args.steps for song in songs]
+    if args.shuffle is not None:                     # the versions and stretches in a drawn order: the rig drifts
+        order = np.random.default_rng(args.shuffle).permutation(len(units))     # (the motor warms and wears) and a
+        units = [units[i] for i in order]            # version played last would carry all of it
+    for at, (step, (name, pcm, track)) in enumerate(units):
+        p, step8, paths, shift = cal[step]
+        cfg = MemoryConfig(low=p.get("low_cents", -10.0), high=p.get("high_cents", 1200.0))
+        if p.get("valve_us"):
+            rig.call("valve_positions", open=int(p["valve_us"][0]), closed=int(p["valve_us"][1]), move_ms=20)
+        if True:
             t = teacher(track.astype(np.float64), cfg, WHISTLE)
             if t is None:
                 continue
@@ -168,11 +180,12 @@ def main():
                                  shift_cents=shift, practice=True, out=out)
                     result = {"played": True, "stopped": r.get("stopped")}
                 if not result.get("played"):
-                    print(f"  {name} play {play}: nothing played ({result})", flush=True)
+                    print(f"  {step} {name} play {play}: nothing played ({result})", flush=True)
                     break
                 m = measure(fetch(out, work), ref_c, ref_v, shift, end_should)
-                rows.append({"step": step, "song": name, "play": play, **m, "stopped": result.get("stopped")})
-                print(f"  {name} play {play}: {m}", flush=True)
+                rows.append({"step": step, "song": name, "play": play, "order": at, **m, "stopped": result.get("stopped")})
+                print(f"  [{at + 1}/{len(units)}] {step} {name} play {play}: {m}", flush=True)
+                (work.parent / f"{stamp}_step8_rig_rows.json").write_text(json.dumps(rows), encoding="utf-8")
                 time.sleep(1.0)
     summary = {}
     for step in args.steps:
