@@ -557,6 +557,7 @@ def main():
     ap.add_argument("--upstream-every", type=int, default=1,
                     help="memory, key and hold move only every this many steps, on the gradient gathered over them "
                          "(the key's gradient flips its sign from batch to batch)")
+    ap.add_argument("--keep-last", action="store_true", help="keep the state at the last evaluation, not the best hit")
     ap.add_argument("--effort-weight", type=float, default=0.0, help="the mean square of the motor's command and of "
                     "its change from tick to tick added to the loss with this weight (the rig's motor is not to be "
                     "driven at full scale back and forth)")
@@ -764,8 +765,8 @@ def main():
             s["drift"] = model.drift()
             history.append({"step": step, **s})
             print(f"eval {step}: {s}  {time.time() - started:.0f}s", flush=True)
-            if value(s) > best["value"]:
-                best = {"value": value(s), "step": step, **s}
+            if value(s) > best["value"] or args.keep_last:      # --keep-last: the state at the last evaluation
+                best = {"value": value(s), "step": step, **s}   # (the loss asks for more than the hit measures)
                 best_state = model.state()
             out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
             out.with_suffix(".json").write_text(json.dumps({**report, "kept": best, "history": history, "log": log}, indent=1),
