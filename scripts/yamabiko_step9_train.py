@@ -269,6 +269,8 @@ class Step9:
             after = F.max_pool1d(F.pad(v, (0, r)), r + 1, 1)[:, 0] > 0
             w_voice = 1 + rest_weight * (~ref_v & inside & before & after).to(dtype)
         pitch_all, air_all, w_pitch, w_air = [], [], [], []
+        effort_weight = float(getattr(self.args, "effort_weight", 0.0) or 0.0)
+        w_pwm, last_pwm = [], [None]
         stats = {"play": 0.0, "voice": 0.0}
 
         def close(t0, t1):
@@ -288,6 +290,14 @@ class Step9:
                                                 weight=w_voice[:, t0:t1][i], reduction="sum") / n_in
                     loss = loss + voice_weight * lv
                     stats["voice"] += float(lv)
+                if effort_weight and w_pwm:             # --effort-weight: the command's size and its change from
+                    u = torch.stack(w_pwm, 1)           # tick to tick cost (the twin lets the motor be driven at
+                    before = last_pwm[0] if last_pwm[0] is not None else u[:, 0].detach()   # full scale back and
+                    du = u - torch.cat([before[:, None], u[:, :-1]], 1)                     # forth; the rig's motor
+                    le = (u ** 2).mean() + (du ** 2).mean()                                 # was never fitted there)
+                    loss = loss + effort_weight * le * (t1 - t0) / T
+                    stats["effort"] = stats.get("effort", 0.0) + float(le) * (t1 - t0) / T
+                    last_pwm[0] = u[:, -1].detach()
                 if loss.requires_grad:
                     loss.backward(retain_graph=True)
                 stats["play"] += float(lp)
@@ -307,7 +317,7 @@ class Step9:
                     stats["local_a"] = stats.get("local_a", 0.0) + float(la)
                     stats["local_v"] = stats.get("local_v", 0.0) + float(lo)
             pitch_all.append(pw.detach()); air_all.append(aw.detach())
-            w_pitch.clear(); w_air.clear()
+            w_pitch.clear(); w_air.clear(); w_pwm.clear()
 
         command, played = getattr(self, "command", None), getattr(self, "played", None)
         t0 = 0
@@ -326,6 +336,8 @@ class Step9:
                     pwm = torch.tanh(command[:, t])
                 if played is not None:
                     played.append(pwm.detach())
+                if effort_weight and train:
+                    w_pwm.append(pwm)
                 p_open, h = valve.step(valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev), h)
             else:                                       # as act and step, the shortcuts added before the tanh
                 da, dv = sc(hid[:, t], hid[:, min(t + AHEAD, T - 1)], code)
@@ -395,6 +407,7 @@ class Step9:
 
     def score(self, items, spread, chunk, truncate, commands=None):
         hits, keyed, maes, voiced, heard_hits = [], [], [], [], []
+        drive = []
         offsets = []
         note_hits, sound, silence, rests = [], [], [], {"0-60": [], "60-120": [], "120-": []}
         with torch.no_grad():
@@ -408,9 +421,15 @@ class Step9:
                     self.play(part, rigs, torch.Generator(self.dev).manual_seed(i + 100000 * again), self.eval_plant,
                               truncate=truncate)
                 self.keeping = False
+                self.played = []
                 pitch, ref_c, keep, air, ref_v, inside, _, _ = self.play(part, rigs, torch.Generator(self.dev).manual_seed(i),
                                                                         self.eval_plant, truncate=truncate)
                 self.record = None
+                u, self.played = torch.stack(self.played, 1), None
+                for b in range(len(part)):              # how the motor is driven: size, full scale, reversals a second
+                    ub = u[b][inside[b]]
+                    drive.append((float(ub.abs().mean()), float((ub.abs() > .95).float().mean()),
+                                  float(((ub[1:] * ub[:-1]) < 0).float().mean()) * 100 / self.k))
                 err = pitch - ref_c
                 for b in range(len(part)):
                     k = keep[b]
@@ -443,6 +462,7 @@ class Step9:
         self.command = None
         return {"hit": float(np.mean(hits)), "in_key": float(np.mean(keyed)), "mae": float(np.mean(maes)),
                 "offset": float(np.mean(offsets)),
+                "drive": [round(float(x), 3) for x in np.mean(drive, 0)],     # |pwm|, full-scale share, reversals/s
                 "air_follows_score": float(np.mean(voiced)), "hit_sounding": float(np.nanmean(heard_hits)),
                 "sounding_share": float(np.mean([0.0 if np.isnan(h) else 1.0 for h in heard_hits])), "songs": len(hits),
                 "note_hit": float(np.mean(note_hits)), "sound_in_notes": float(np.mean(sound)),
@@ -537,6 +557,9 @@ def main():
     ap.add_argument("--upstream-every", type=int, default=1,
                     help="memory, key and hold move only every this many steps, on the gradient gathered over them "
                          "(the key's gradient flips its sign from batch to batch)")
+    ap.add_argument("--effort-weight", type=float, default=0.0, help="the mean square of the motor's command and of "
+                    "its change from tick to tick added to the loss with this weight (the rig's motor is not to be "
+                    "driven at full scale back and forth)")
     ap.add_argument("--practice", type=int, default=0, help="the songs played this many times before the play that "
                     "counts, each play reading the record of the one before (the pitch's error, heard or not, the "
                     "command: step8's practice); in training one play before, for a random half of the songs")
