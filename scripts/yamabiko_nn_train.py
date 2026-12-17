@@ -196,6 +196,10 @@ def main():
     ap.add_argument("--twin-free", action="store_true",
                     help="step7: drop the twin's position / velocity / positions inputs (from --init by name)")
     ap.add_argument("--init", default=None, help="start from this NN checkpoint (then imitation is skipped)")
+    ap.add_argument("--hidden", type=int, default=0,
+                    help="width of the actuator built from random (default: NNConfig's 64).  The E2E runs of step9 "
+                         "reach their best at 256 (--actuator-hidden there), so the split-trained bench needs the "
+                         "same knob to be compared at the same width (2026-12-17)")
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--smooth", type=float, default=.3)
     ap.add_argument("--spread", type=float, default=.12)
@@ -285,8 +289,12 @@ def main():
                                                 plant, device, **upgrade)
         args.imitate_steps = 0
     else:
-        model = NNTwinPerformer(plant, NNConfig(positions=args.positions and not args.twin_free,
-                                                twin_free=args.twin_free, tick=args.tick or 1)).to(device)
+        cfg = NNConfig(positions=args.positions and not args.twin_free,
+                       twin_free=args.twin_free, tick=args.tick or 1)
+        if args.hidden:
+            import dataclasses
+            cfg = dataclasses.replace(cfg, hidden=args.hidden)
+        model = NNTwinPerformer(plant, cfg).to(device)
     global TICK, RAW_RESTS, RECALL, RECALL_SHARE, SOFT
     TICK, RAW_RESTS = model.config.tick, model.config.raw_rests
     if args.recall_songs:
