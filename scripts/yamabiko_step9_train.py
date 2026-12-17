@@ -665,6 +665,12 @@ def main():
         model.truth = ()
         out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
         out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+        if args.export:                             # a kept state, scored and then made playable, without
+            if model.shortcut is not None or model.tf:      # training it one step further (2026-12-17)
+                print("not exported: the shortcuts and the Transformer memory are in PyTorch only", flush=True)
+            else:
+                title = args.title or f"{args.export}: {args.init or args.base} を採点して書き出し"
+                print(f"exported {export_step(model, args.export, args.base, title)}", flush=True)
         return
     rates = {p: args.lr for p in parts}              # every part's learning rate: --lr, --part-lr's, --reset-lr
     for item in (args.part_lr or "").split(","):

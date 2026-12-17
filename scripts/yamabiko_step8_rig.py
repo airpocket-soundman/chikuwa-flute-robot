@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -76,9 +77,17 @@ def settled(c, v, k=1):
     return keep
 
 
+ADB = os.environ.get("YAMABIKO_ADB")      # the adb binary, when the rig is reached over USB and not the LAN
+
+
 def fetch(path, into):
     local = into / pathlib.Path(path).name
-    subprocess.run(["scp", "-q", f"unoq:{path}", str(local)], check=True)
+    if ADB:                               # USB: scp wants ssh, which needs the rig on the network (2026-12-17)
+        env = dict(os.environ, MSYS_NO_PATHCONV="1")       # or Git Bash turns /home/... into a Windows path
+        subprocess.run([ADB, "pull", "-q", path, str(local)], check=True, env=env,
+                       stdout=subprocess.DEVNULL)
+    else:
+        subprocess.run(["scp", "-q", f"unoq:{path}", str(local)], check=True)
     return local
 
 
