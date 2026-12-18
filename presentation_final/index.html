@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>やまびこ1号</title>
+<link rel="stylesheet" href="deck.css">
+<style>
+.toolbar{position:fixed;right:20px;bottom:20px;z-index:50;display:flex;gap:8px;padding:8px;border-radius:14px;background:#000b;opacity:0;transition:opacity .25s}
+.toolbar.show{opacity:1}
+.toolbar button{font:inherit;font-size:16px;padding:8px 14px;border:1px solid #556;border-radius:8px;background:#1a2735;color:#e8eef3;cursor:pointer}
+.toolbar button:hover{background:#27405a}
+.counter{align-self:center;color:#9bb0c0;font-size:15px;padding:0 8px}
+.host{grid-area:1/1;width:100%;height:100%;display:grid;place-items:center}
+.hint{position:fixed;left:20px;bottom:20px;z-index:50;color:#9bb0c0;font-size:15px;opacity:0;transition:opacity .25s}
+.hint.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="viewport" id="viewport"><div class="host" id="slideHost"></div></div>
+<div class="toolbar" id="toolbar">
+  <button id="prev" title="前へ (←)">◀</button><span class="counter" id="counter"></span><button id="next" title="次へ (→)">▶</button>
+  <button id="presenter" title="発表者画面を開く (P)">発表者画面</button>
+  <button id="full" title="全画面 (F)">全画面</button>
+</div>
+<div class="hint" id="hint">→ 次へ / ← 前へ / F 全画面 / P 発表者画面 / B 黒画面 / R 最初へ</div>
+<script src="slides.js"></script>
+<script src="sync.js"></script>
+<script src="deck.js"></script>
+<script src="demo.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

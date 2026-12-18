@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>発表者画面 - やまびこ1号</title>
+<link rel="stylesheet" href="deck.css">
+<link rel="stylesheet" href="presenter.css">
+</head>
+<body class="presenter">
+<main class="p-grid">
+  <section class="p-current">
+    <div class="p-label"><span>現在</span><b id="curTitle"></b></div>
+    <div class="thumb big" id="current"></div>
+    <div class="p-controls">
+      <button id="prev">◀ 前へ</button>
+      <button id="next" class="primary">次へ ▶</button>
+      <button id="black">黒画面 (B)</button>
+      <button id="reset">最初から</button>
+      <button id="openMain">スライド画面を開く</button>
+    </div>
+  </section>
+
+  <section class="p-side">
+    <div class="p-timer">
+      <div class="clocks">
+        <div class="remain" id="remainBox"><small id="remainLabel">残り</small><b id="remain">0:00</b></div>
+        <div class="elapsed"><small>経過(合計)</small><b class="clock" id="clock">0:00</b></div>
+      </div>
+      <div class="pace" id="pace"></div>
+      <div class="timebar"><i id="timeFill"></i><u id="timeMark"></u></div>
+      <div class="slide-clock">
+        <div><small>このスライド</small><b id="slideRemain">0:00</b><span id="slideTarget"></span></div>
+        <div id="stepClock" hidden><small>ステップ</small><b id="stepRemain">0:00</b><span id="stepName"></span></div>
+      </div>
+      <div class="timebar slim"><i id="slideFill"></i></div>
+      <div class="p-controls small">
+        <button id="tStart">開始 / 再開 (T)</button><button id="tPause">一時停止</button><button id="tReset">リセット</button>
+      </div>
+    </div>
+    <div class="p-label"><span>次</span><b id="nextTitle"></b></div>
+    <div class="thumb" id="next-thumb"></div>
+  </section>
+
+  <section class="p-notes">
+    <div class="p-label"><span>台詞</span><b id="slideTime"></b></div>
+    <div id="notes" class="notes"></div>
+    <div class="p-controls small" id="stepControls" hidden>
+      <button id="stepPrev">◀ 前のステップ</button><button id="stepNext" class="primary">次のステップ (N) ▶</button>
+    </div>
+  </section>
+
+  <section class="p-list">
+    <div class="p-label"><span>スライド一覧</span><b>クリックで移動</b></div>
+    <ol id="list"></ol>
+    <div class="demo-set">
+      <div class="p-label"><span>実機(ライブ演奏)</span><b id="rigState">—</b></div>
+      <div class="remote-status" id="rigMsg"></div>
+      <div class="seg wrap">
+        <button id="rCal">キャリブレーション</button>
+        <button id="rMem" class="primary">お手本記憶</button>
+        <button id="rPlay">演奏</button>
+        <button id="rStop">止める</button>
+        <button id="rReset">リセット</button>
+      </div>
+      <label>演奏するモデル<select id="rStep"></select></label>
+      <div class="p-label"><span>ライブ演奏の背景</span></div>
+      <div class="seg" id="demoMode"><button data-mode="live">カメラ</button><button data-mode="video">録画(Step1)</button></div>
+      <label>カメラ<select id="camera"><option value="">既定のカメラ</option></select></label>
+      <button id="camList">カメラ一覧を読み込む</button>
+      <label>カメラの明るさ <b id="pCamBrightVal">100%</b><input id="pCamBright" type="range" min="0.4" max="3" step="0.05"></label>
+      <button id="pCamBrightReset">明るさを戻す</button>
+      <label>動画の音量(デジタルツイン) <b id="pVolVal">200%</b><input id="pVol" type="range" min="0" max="3" step="0.05"></label>
+      <label>発表時間(秒)<input id="total" type="number" min="60" step="30"></label>
+    </div>
+  </section>
+</main>
+<script src="slides.js"></script>
+<script src="sync.js"></script>
+<script src="deck.js"></script>
+<script src="demo.js"></script>
+<script src="presenter.js"></script>
+</body>
+</html>

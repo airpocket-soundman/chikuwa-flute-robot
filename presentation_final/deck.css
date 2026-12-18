@@ -1,0 +1,437 @@
+:root{--bg:#ffffff;--panel:#f4f7fa;--panel2:#e8eef4;--line:#d3dde6;--text:#16222d;--muted:#5b6f80;--sub:#33475a;--teal:#14a596;--amber:#e39a17;--amber-t:#a86800;--amber-bg:#fff4dd;--red:#d24a35;--blue:#2b7fd0;--violet:#8a5cd6}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#fff;color:var(--text);font-family:"Yu Gothic UI","Yu Gothic",Meiryo,"Noto Sans JP",sans-serif}
+
+/* ---- stage: a fixed 1920 x 1080 canvas scaled to the window ---- */
+.viewport{position:fixed;inset:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;overflow:hidden;background:#fff}
+.stage-box{position:relative;width:calc(1920px*var(--s,1));height:calc(1080px*var(--s,1));overflow:hidden}
+.stage{position:absolute;left:0;top:0;width:1920px;height:1080px;transform:scale(var(--s,1));transform-origin:0 0;background:var(--bg);color:var(--text);padding:64px 96px;overflow:hidden}
+.stage:before{content:"";position:absolute;left:0;top:0;bottom:0;width:14px;background:var(--blue)}
+.blackout{position:absolute;inset:0;background:#000;z-index:30}
+
+/* ---- common blocks ---- */
+.s-head{margin-bottom:40px;border-bottom:2px solid var(--line);padding-bottom:20px}
+.kicker{display:block;color:var(--blue);font-size:26px;font-weight:800;letter-spacing:.14em}
+h1,h2,h3,p{margin:0}
+.s-head h2{font-size:66px;line-height:1.15;margin-top:6px}
+.chip{display:inline-block;padding:10px 26px;border-radius:999px;background:var(--blue);color:#fff;font-weight:800;font-size:30px}
+.foot-note{margin-top:36px;font-size:30px;color:var(--muted)}
+.ph{display:grid;place-items:center;width:100%;height:100%;min-height:200px;background:#eef2f6;color:#8a9bab;font-size:48px;font-weight:700;border-radius:18px}
+.points{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:22px}
+.points li{font-size:38px;color:var(--sub);padding-left:40px;position:relative;line-height:1.4}
+.points li:before{content:"";position:absolute;left:0;top:.5em;width:18px;height:18px;border-radius:50%;background:var(--blue)}
+.points b{color:var(--amber-t)}
+.stat{display:flex;align-items:center;gap:28px;background:var(--panel);border:2px solid var(--line);border-radius:22px;padding:24px 34px;margin-bottom:36px}
+.stat b{font-size:120px;line-height:1;color:var(--amber-t)}.stat span{font-size:38px;color:var(--sub);line-height:1.35}
+
+/* focus on one element of a slide: it brightens and lifts, the others darken */
+[data-focus]{transition:opacity .6s ease,filter .6s ease,transform .6s ease,box-shadow .6s ease}
+.focusing [data-focus]{opacity:.3;filter:grayscale(.7)}
+.focusing [data-focus].focus-on{opacity:1;filter:none;transform:scale(1.04);box-shadow:0 18px 50px #0003;z-index:2}
+/* cards side by side, focused together: lifted, not grown, so each stays its own card with the gap between */
+.focusing .indiv-top>.focus-on,.focusing .cmp-row>.focus-on,.focusing .mem-row>.focus-on{transform:translateY(-10px)}
+
+/* ---- title ---- */
+.s-title{display:grid;grid-template-columns:760px 1fr;gap:60px;height:100%;align-items:center}
+.s-title h1{font-size:150px;line-height:1.05;margin:30px 0 36px}
+.s-title .lead{font-size:50px;line-height:1.55}
+.s-title .lead strong{color:var(--amber-t)}
+.s-title-fig{margin:0;border-radius:28px;overflow:hidden;box-shadow:0 20px 60px #0003}
+.s-title-fig img{display:block;width:100%;height:auto}
+
+/* ---- body ---- */
+.body-grid{display:grid;grid-template-columns:1fr 1fr;gap:30px}
+.ph-card{position:relative;margin:0;border-radius:22px;overflow:hidden;background:#000;height:388px}
+.ph-card img{display:block;width:100%;height:100%;object-fit:cover}
+.ph-card figcaption{position:absolute;left:0;right:0;bottom:0;padding:18px 26px;background:linear-gradient(#0000,#000d);font-size:36px;font-weight:700;color:#fff}
+.ph-card figcaption b{display:inline-block;margin-right:18px;padding:2px 18px;border-radius:10px;background:var(--amber);color:#fff}
+
+/* ---- live demo ---- */
+.stage.demo,.stage:has(.s-live){padding:0}
+.stage:has(.s-live):before{display:none}
+.s-live{display:grid;grid-template-columns:1180px 1fr;height:100%}
+.live-cam{position:relative;background:#000;overflow:hidden}
+.live-cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+.live-cam .ph{border-radius:0}
+.live-tag{position:absolute;left:28px;top:24px;padding:6px 18px;border-radius:10px;background:var(--red);color:#fff;font-size:28px;font-weight:800;letter-spacing:.1em}
+.cam-msg{position:absolute;inset:auto 0 30px 0;text-align:center;color:#e8eef3;font-size:30px}
+.cam-msg:empty{display:none}
+.cam-bright{position:absolute;right:28px;bottom:28px;display:flex;align-items:center;gap:14px;padding:10px 20px;border-radius:40px;background:#000a;color:#fff;font-size:30px;opacity:0;transition:opacity .3s}
+.live-cam:hover .cam-bright,.cam-bright:focus-within{opacity:1}
+.cam-bright input{width:300px;accent-color:#ffd166}
+.cam-bright b{min-width:90px;font-size:24px;text-align:right}
+.live-side{display:flex;flex-direction:column;gap:18px;padding:40px 44px;background:var(--bg);border-left:2px solid var(--line)}
+.live-head h2{font-size:56px;margin-top:4px}
+.live-phase{display:flex;align-items:center;gap:16px;font-size:34px;font-weight:700}
+.live-phase em{font-style:normal;font-size:24px;color:var(--muted);margin-left:auto}
+.live-step{margin-left:auto;display:flex;align-items:center;gap:12px;font-size:22px;font-weight:600;color:var(--muted)}
+.live-step select{font:inherit;font-size:26px;font-weight:700;color:var(--text);padding:6px 14px;border:2px solid var(--line);border-radius:12px;background:var(--panel);cursor:pointer}
+.live-step select:disabled{cursor:default;opacity:.6}
+.dot{width:22px;height:22px;border-radius:50%;background:#8a9bab;flex:none}
+.dot.record{background:var(--blue);animation:pulse 1s infinite}.dot.play{background:var(--amber);animation:pulse 1s infinite}
+.dot.ready,.dot.done{background:var(--teal)}.dot.error,.dot.offline{background:var(--red)}.dot.tune,.dot.prepare{background:var(--violet)}
+@keyframes pulse{50%{opacity:.35}}
+.live-msg{font-size:24px;color:var(--muted);line-height:1.45;min-height:70px}
+.live-buttons{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.big-btn{font:inherit;color:var(--text);background:var(--panel);border:3px solid var(--line);border-radius:22px;padding:22px 18px;cursor:pointer;text-align:center;transition:all .3s}
+.big-btn b{display:block;font-size:44px}
+.big-btn span{display:block;margin-top:8px;font-size:21px;color:var(--muted)}
+.big-btn:disabled{cursor:default;background:#eceff2;border-color:#d5dbe0;color:#a3acb5;filter:grayscale(1)}
+.big-btn:disabled span{color:#b3bbc3}
+.big-btn.listen:not(:disabled){border-color:var(--blue)}
+.big-btn.listen.active{background:#e3effb;border-color:var(--blue);box-shadow:0 0 40px #2b7fd055}
+.big-btn.play.ready{border-color:var(--amber);background:var(--amber-bg);color:var(--text);transform:scale(1.07);animation:glow 1.6s ease-in-out infinite;position:relative;z-index:1}
+.live-buttons:has(.play.ready) .listen{opacity:.5}
+.big-btn.play.ready span{color:var(--amber-t)}
+.big-btn.play.active{border-color:var(--amber);background:#ffe2a6;animation:none}
+@keyframes glow{0%,100%{box-shadow:0 0 10px 2px #e39a1744}50%{box-shadow:0 0 46px 12px #e39a17aa}}
+.live-graph{background:var(--panel);border:2px solid var(--line);border-radius:18px;padding:12px 16px;flex:1;display:flex;flex-direction:column;min-height:0}
+.live-graph.small{flex:0 0 auto}
+.live-graph svg{width:100%;flex:1;min-height:0}
+.live-graph.small svg{height:150px;flex:none}
+.g-label{display:flex;justify-content:space-between;font-size:22px;color:var(--muted);margin-bottom:6px}
+.g-key i{display:inline-block;width:26px;height:6px;border-radius:3px;vertical-align:middle;margin:0 8px 0 18px}
+.k-t{background:var(--sub)}.k-p{background:linear-gradient(90deg,#2b7fd0,#8a5cd6,#d24a35,#e39a17)}
+.g-target{fill:none;stroke:var(--sub);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;opacity:.75;vector-effect:non-scaling-stroke}
+.g-semi{stroke:#e1e7ed;stroke-width:1;vector-effect:non-scaling-stroke}
+.g-empty{fill:#8a9bab;font-size:26px;text-anchor:middle}
+.g-axis{stroke:var(--muted);stroke-width:2}
+.g-val{fill:var(--text);font-size:22px;font-weight:800;text-anchor:middle}
+.g-n{fill:var(--muted);font-size:18px;text-anchor:middle}
+
+/* ---- features ---- */
+.feat{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:26px}
+.feat li{display:flex;align-items:center;gap:36px;background:var(--panel);border:2px solid var(--line);border-radius:24px;padding:26px 40px}
+.feat .n{flex:none;display:grid;place-items:center;width:84px;height:84px;border-radius:50%;background:var(--amber);color:#fff;font-size:48px;font-weight:800}
+.feat b{display:block;font-size:48px;line-height:1.25}
+.feat span{display:block;margin-top:8px;font-size:30px;color:var(--sub);line-height:1.4}
+
+/* ---- six roles ---- */
+.roles{display:grid;grid-template-columns:300px 1fr 300px;gap:40px;align-items:center}
+.io{background:var(--panel);border:2px solid var(--line);border-radius:22px;padding:30px;display:flex;flex-direction:column;gap:8px;position:relative}
+.io small{font-size:26px;color:var(--muted);font-weight:700}
+.io b{font-size:38px;margin-top:10px}.io span{font-size:26px;color:var(--sub)}
+.io.in:after,.io.out:before{content:"→";position:absolute;top:50%;transform:translateY(-50%);font-size:56px;color:var(--muted)}
+.io.in:after{right:-40px}.io.out:before{left:-40px}
+.role-grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding:28px;border:3px dashed var(--line);border-radius:28px;position:relative}
+.role-grid:before{content:"1つのニューラルネットワーク(10 ms ごと)";position:absolute;top:-24px;left:30px;padding:0 14px;background:var(--bg);color:var(--muted);font-size:28px;font-weight:700}
+.role{border-radius:20px;padding:24px 28px;border:3px solid;background:var(--panel)}
+.role b{display:block;font-size:46px}.role span{display:block;margin-top:6px;font-size:28px;color:var(--sub)}
+.role.blue{border-color:var(--blue)}.role.blue b{color:var(--blue)}
+.role.amber{border-color:var(--amber)}.role.amber b{color:var(--amber-t)}
+.role.gray{border-color:#6f8394}
+
+/* ---- the two modes ---- */
+.mode-layout{display:grid;grid-template-columns:1040px 1fr;gap:56px;align-items:start}
+.sch{background:#fff;border-radius:22px;overflow:hidden;aspect-ratio:1140/940}
+.sch video,.sch .ph{display:block;width:100%;height:100%;object-fit:contain}
+.mode-side{display:flex;flex-direction:column;gap:30px}
+.mode-side .points li{font-size:34px}
+.netron{margin:0;display:flex;gap:22px;align-items:flex-end}
+.netron img{height:330px;border-radius:12px;border:2px solid var(--line)}
+.netron figcaption{font-size:24px;color:var(--muted);line-height:1.4}
+
+/* ---- twin ---- */
+.twin-layout{display:grid;grid-template-columns:1100px 1fr;gap:56px;align-items:start}
+.twin-v{position:relative;border-radius:22px;overflow:hidden;aspect-ratio:16/9;background:#000}
+.vol-ctl{position:absolute;right:24px;bottom:24px;display:flex;align-items:center;gap:14px;padding:10px 20px;border-radius:40px;background:#000a;color:#fff;font-size:30px;opacity:0;transition:opacity .3s}
+:hover>.vol-ctl,.vol-ctl:focus-within{opacity:1}
+.vol-icon{cursor:pointer;user-select:none}
+.vol-range{width:260px;accent-color:#ffd166}
+.vol-val{min-width:80px;font-size:24px;text-align:right}
+.twin-v video,.twin-v .ph{display:block;width:100%;height:100%;object-fit:cover}
+
+/* ---- holographic memory (steps: 0 write, 1 read, 2 longer songs) ---- */
+.holo{width:100%;height:auto;display:block;margin-top:-16px;max-height:820px}
+.h-t{fill:var(--text);font-size:34px;font-weight:800}.h-t.amb{fill:var(--amber-t)}.h-t.sm{font-size:30px}
+.h-l{fill:#fff;font-size:34px;font-weight:800;text-anchor:middle}.h-l.big{fill:var(--text);font-size:38px}
+.h-l.sm{font-size:24px}.h-l.lt{fill:var(--text);font-size:32px}.h-l.left{text-anchor:start}
+.h-s{fill:var(--sub);font-size:26px;text-anchor:middle}.h-s.left{text-anchor:start}.h-s.right{text-anchor:end;fill:var(--muted)}
+.h-op{fill:var(--muted);font-size:48px;text-anchor:middle}
+.h-strip{fill:#f4f7fa;stroke:#d3dde6;stroke-width:2}
+.h-tick{stroke:#dde4ea;stroke-width:1.5}
+.h-melody{fill:none;stroke:var(--sub);stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+.h-melody.ghost{stroke-width:3;stroke-dasharray:6 8;opacity:.5}
+.h-recall{fill:none;stroke:var(--amber);stroke-width:7;stroke-linecap:round;stroke-linejoin:round;filter:blur(3px);stroke-dasharray:1;stroke-dashoffset:1}
+.h-markline{stroke-width:4;stroke-dasharray:6 6}
+.h-headline{stroke:#16222d;stroke-width:5}
+.h-v{fill:var(--panel);stroke:#6f8394;stroke-width:3}
+.h-wave{fill:none;stroke:var(--sub);stroke-width:4}
+.h-arrow{fill:none;stroke:#6f8394;stroke-width:4}
+.h-w{fill:#f4f7fa;stroke:#6f8394;stroke-width:4}
+.h-vague{fill:var(--amber-bg);stroke:var(--amber);stroke-width:3;stroke-dasharray:12 10}
+.h-part{transition:opacity .7s ease}
+.h2,.h3{opacity:0}
+[data-step="1"] .h2,[data-step="2"] .h2,[data-step="2"] .h3{opacity:1}
+.hmark,.hread{filter:opacity(.25) saturate(.5)}
+.h-head2{opacity:0}
+/* step 0 (write): the playhead runs 8 s; each mark lights as it passes; W takes the tints one by one */
+[data-step="0"] .h-head{animation:h-run 8s linear infinite}
+@keyframes h-run{from{transform:translateX(0)}to{transform:translateX(1600px)}}
+[data-step="0"] .hmark.k0{animation:h-m0 8s linear infinite}[data-step="0"] .hmark.k1{animation:h-m1 8s linear infinite}
+[data-step="0"] .hmark.k2{animation:h-m2 8s linear infinite}[data-step="0"] .hmark.k3{animation:h-m3 8s linear infinite}
+@keyframes h-m0{0%,9%{filter:opacity(.25) saturate(.5)}12%,22%{filter:none}26%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-m1{0%,34%{filter:opacity(.25) saturate(.5)}37%,47%{filter:none}51%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-m2{0%,59%{filter:opacity(.25) saturate(.5)}62%,72%{filter:none}76%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-m3{0%,84%{filter:opacity(.25) saturate(.5)}87%,96%{filter:none}99%,100%{filter:opacity(.25) saturate(.5)}}
+.htint{opacity:0}
+[data-step="0"] .htint.k0{animation:h-t0 8s linear infinite}[data-step="0"] .htint.k1{animation:h-t1 8s linear infinite}
+[data-step="0"] .htint.k2{animation:h-t2 8s linear infinite}[data-step="0"] .htint.k3{animation:h-t3 8s linear infinite}
+@keyframes h-t0{0%,11%{opacity:0}18%,95%{opacity:1}100%{opacity:0}}
+@keyframes h-t1{0%,36%{opacity:0}43%,95%{opacity:1}100%{opacity:0}}
+@keyframes h-t2{0%,61%{opacity:0}68%,95%{opacity:1}100%{opacity:0}}
+@keyframes h-t3{0%,86%{opacity:0}92%,95%{opacity:1}100%{opacity:0}}
+/* step 1 (read): everything is written (all tints, dim); the bottom playhead runs, the tint of the time it passes
+   comes into focus (bright, the others dark), and the blurred melody is drawn behind it */
+[data-step="1"] .htint,[data-step="2"] .htint{opacity:1;filter:opacity(.3) saturate(.6)}
+[data-step="1"] .h-head2{opacity:1;animation:h-run 8s linear infinite}
+[data-step="1"] .h-recall{animation:h-draw 8s linear infinite}
+@keyframes h-draw{0%{stroke-dashoffset:1}97%,100%{stroke-dashoffset:0}}
+[data-step="1"] .hread.k0{animation:h-r0 8s linear infinite}[data-step="1"] .hread.k1{animation:h-r1 8s linear infinite}
+[data-step="1"] .hread.k2{animation:h-r2 8s linear infinite}[data-step="1"] .hread.k3{animation:h-r3 8s linear infinite}
+@keyframes h-r0{0%,9%{filter:opacity(.25) saturate(.5)}12%,22%{filter:none}26%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-r1{0%,34%{filter:opacity(.25) saturate(.5)}37%,47%{filter:none}51%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-r2{0%,59%{filter:opacity(.25) saturate(.5)}62%,72%{filter:none}76%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-r3{0%,84%{filter:opacity(.25) saturate(.5)}87%,96%{filter:none}99%,100%{filter:opacity(.25) saturate(.5)}}
+[data-step="1"] .htint.k0{animation:h-f0 8s linear infinite}[data-step="1"] .htint.k1{animation:h-f1 8s linear infinite}
+[data-step="1"] .htint.k2{animation:h-f2 8s linear infinite}[data-step="1"] .htint.k3{animation:h-f3 8s linear infinite}
+@keyframes h-f0{0%,9%{filter:opacity(.3) saturate(.6)}12%,22%{filter:opacity(1) saturate(1.2)}26%,100%{filter:opacity(.3) saturate(.6)}}
+@keyframes h-f1{0%,34%{filter:opacity(.3) saturate(.6)}37%,47%{filter:opacity(1) saturate(1.2)}51%,100%{filter:opacity(.3) saturate(.6)}}
+@keyframes h-f2{0%,59%{filter:opacity(.3) saturate(.6)}62%,72%{filter:opacity(1) saturate(1.2)}76%,100%{filter:opacity(.3) saturate(.6)}}
+@keyframes h-f3{0%,84%{filter:opacity(.3) saturate(.6)}87%,96%{filter:opacity(1) saturate(1.2)}99%,100%{filter:opacity(.3) saturate(.6)}}
+/* step 2: the read is done: the whole blurred melody stays */
+[data-step="2"] .h-recall{stroke-dashoffset:0}
+
+/* ---- layers of memory: yamabiko-1, how it is built, human memory, brain areas ---- */
+.mem-table{display:flex;flex-direction:column;gap:14px}
+.mem-row{display:grid;grid-template-columns:330px 640px 340px 1fr;gap:14px;align-items:stretch}
+.mem-row>span{display:flex;flex-direction:column;justify-content:center;padding:16px 22px;border-radius:16px;font-size:30px;line-height:1.35}
+.mem-row small{display:block;margin-top:6px;font-size:23px;line-height:1.4;color:var(--muted);font-weight:400}
+.mr-y{background:var(--amber-bg);border:2px solid var(--amber);font-weight:800;color:var(--amber-t);font-size:31px !important;white-space:nowrap}
+.mr-y small{color:#b07a20}
+.mr-i{background:#e8f2fc;border:2px solid var(--blue);color:var(--text)}
+.mr-i b{font-size:32px;color:#1d64a8}
+.mr-h{background:var(--panel);border:2px solid #d3dde6;color:var(--text)}
+.mr-b{background:var(--panel);border:2px solid #d3dde6;color:var(--sub)}
+.mem-h>span{background:none !important;border:0 !important;padding:0 22px 2px !important;font-size:26px !important;font-weight:800;color:var(--muted) !important}
+
+/* ---- comparison: how the two play ---- */
+.cmp-table{display:flex;flex-direction:column;gap:12px}
+.cmp-row{display:grid;grid-template-columns:250px 1fr 1fr;gap:18px;align-items:stretch}
+.cmp-row>span{display:flex;align-items:center;padding:14px 26px;border-radius:16px;font-size:31px;line-height:1.35}
+.cmp-k{background:var(--panel2);font-weight:800;color:var(--text);font-size:32px !important}
+.cmp-c{background:var(--panel);border:2px solid #d3dde6;color:var(--sub)}
+.cmp-n{background:var(--amber-bg);border:2px solid var(--amber);color:var(--text)}
+.cmp-c b{color:var(--text)}.cmp-n b{color:var(--amber-t)}
+.cmp-h>span{background:none !important;border:0 !important;flex-direction:column;align-items:flex-start;padding:0 26px 4px !important;font-size:38px !important;font-weight:800}
+.cmp-h .cmp-n{color:var(--amber-t)}
+.cmp-h small{font-size:24px;font-weight:500;color:var(--muted)}
+/* ---- end ---- */
+.s-end{height:100%;display:flex;flex-direction:column;justify-content:center;gap:50px;padding-left:60px}
+.s-end h2{font-size:100px;line-height:1.3}
+.s-end p{font-size:44px;color:var(--sub)}
+.s-end .sig{font-size:56px;font-weight:800;color:var(--amber-t)}
+
+/* holographic memory, step 0: the focus walks t1 -> t4 (2 s each) by light and dark only (no scaling): the row
+   in focus is bright, the others dark; the cells that time writes light up in its colour */
+.hrow{filter:opacity(.25) saturate(.5);animation:h-row 8s infinite}
+.hcell{opacity:0;animation:h-cell 8s infinite}
+.hrow.k1,.hcell.k1{animation-delay:2s}.hrow.k2,.hcell.k2{animation-delay:4s}.hrow.k3,.hcell.k3{animation-delay:6s}
+@keyframes h-row{0%{filter:opacity(.25) saturate(.5)}4%,23%{filter:opacity(1) saturate(1)}27%,100%{filter:opacity(.25) saturate(.5)}}
+@keyframes h-cell{0%{opacity:0}5%,23%{opacity:1}27%,100%{opacity:0}}
+/* steps 1 and 2: reading t2 — its row and its cells stay bright, the rest dark */
+[data-step="1"] .hrow,[data-step="2"] .hrow,[data-step="1"] .hcell,[data-step="2"] .hcell{animation:none}
+[data-step="1"] .hrow.k1,[data-step="2"] .hrow.k1{filter:none}
+[data-step="1"] .hcell.k1,[data-step="2"] .hcell.k1{opacity:1}
+.hrow{transition:filter .5s ease}.hcell{transition:opacity .5s ease}
+
+/* ---- discussion: a simple robot ---- */
+.simple{display:grid;grid-template-columns:1fr 600px;gap:70px;align-items:center;margin-top:40px}
+.big-q{font-size:68px;font-weight:800;line-height:1.35;margin-bottom:50px}
+.big-q strong{color:var(--blue)}
+.simple .points li{font-size:40px}
+.simple-r{display:flex;flex-direction:column;gap:18px;padding:56px 50px;border-radius:30px;background:var(--amber-bg);border:3px solid var(--amber)}
+.simple-r span{font-size:34px;color:var(--muted);font-weight:700}
+.simple-r b{font-size:56px;line-height:1.35}
+.simple-r small{font-size:64px;font-weight:800;color:var(--amber-t);text-align:right}
+
+/* ---- two views of physical AI ---- */
+.views{display:grid;grid-template-columns:1fr 1fr;gap:50px;margin-top:10px}
+.view{display:flex;flex-direction:column;gap:22px;padding:40px 50px;border-radius:30px;background:var(--panel);border:3px solid var(--blue)}
+.view.v2{border-color:var(--amber);background:var(--amber-bg)}
+.v-n{align-self:flex-start;padding:6px 22px;border-radius:999px;background:var(--blue);color:#fff;font-size:28px;font-weight:800}
+.view.v2 .v-n{background:var(--amber)}
+.view>b{font-size:64px;line-height:1.25}
+.v-flow{display:flex;align-items:center;gap:26px;font-size:40px;font-weight:800}
+.v-flow i{font-style:normal;padding:12px 34px;border-radius:16px;color:#fff}
+.v-flow i.ai{background:var(--blue)}.v-flow i.bd{background:var(--teal)}
+.v-flow em{font-style:normal;color:var(--muted);font-size:52px}
+.view p{font-size:36px;line-height:1.45}
+.view small{font-size:28px;color:var(--muted)}
+.views-foot{margin-top:40px;font-size:40px;text-align:center}
+.views-foot b{color:var(--amber-t)}
+
+/* ---- the body's limits as individuality ---- */
+.indiv{display:flex;flex-direction:column;gap:26px}
+.indiv-top{display:grid;grid-template-columns:600px 1fr;gap:30px;align-items:stretch}
+.indiv-old{display:flex;flex-direction:column;justify-content:center;padding:28px 34px;border-radius:24px;background:var(--panel);border:2px dashed var(--line);color:var(--muted);font-size:36px;font-weight:800;line-height:1.35}
+.indiv-old small{margin-top:10px;font-size:28px;font-weight:500}
+.indiv-new{padding:28px 40px;border-radius:24px;background:var(--amber-bg);border:3px solid var(--amber)}
+.indiv-new>span{display:block;font-size:42px;font-weight:800;line-height:1.35}
+.indiv-new>span b{color:var(--amber-t)}
+.chain{display:flex;align-items:center;gap:20px;margin-top:22px}
+.chain i{font-style:normal;padding:14px 26px;border-radius:16px;background:#fff;border:2px solid var(--line);font-size:34px;font-weight:800;line-height:1.2}
+.chain i small{display:block;font-size:22px;font-weight:500;color:var(--muted);margin-top:4px}
+.chain i.amb{background:var(--amber);border-color:var(--amber);color:#fff}
+.chain em{font-style:normal;font-size:44px;color:var(--muted)}
+.indiv-mid{font-size:34px;font-weight:800;color:var(--blue);text-align:center}
+.indiv-bottom{display:grid;grid-template-columns:1fr 1fr;gap:30px}
+.indiv-card{padding:28px 40px;border-radius:24px;background:#e8f2fc;border:3px solid var(--blue)}
+.indiv-card>b{display:block;font-size:46px;color:#1d64a8}
+.indiv-card>span{display:block;margin-top:10px;font-size:32px;line-height:1.45}
+.indiv-card>span b{color:#1d64a8}
+
+/* ---- where it stands ---- */
+.track{display:grid;grid-template-columns:1fr 70px 1fr 70px 1fr;align-items:stretch;margin-top:10px}
+.track>em{font-style:normal;align-self:center;text-align:center;font-size:60px;color:var(--muted)}
+.stage-c{display:flex;flex-direction:column;gap:14px;padding:32px 36px;border-radius:26px;border:3px solid}
+.stage-c .tag{align-self:flex-start;padding:4px 20px;border-radius:999px;color:#fff;font-size:28px;font-weight:800}
+.stage-c b{font-size:52px}
+.stage-c p{font-size:32px;line-height:1.45;color:var(--sub)}
+.stage-c.done{border-color:var(--teal);background:#e6f7f4}.stage-c.done .tag{background:var(--teal)}
+.stage-c.now{border-color:var(--blue);background:#e8f2fc}.stage-c.now .tag{background:var(--blue)}
+.stage-c.todo{border-color:var(--amber);border-style:dashed;background:var(--amber-bg)}.stage-c.todo .tag{background:var(--amber)}
+.next-why{margin-top:50px;padding:34px 44px;border-radius:24px;background:var(--panel);border:2px solid var(--line)}
+.next-why>b{display:block;font-size:44px;margin-bottom:22px}
+.next-why .points li{font-size:36px}
+
+/* ---- why NNs were born: organs and networks grow together ---- */
+.origin{display:grid;grid-template-columns:760px 1fr;gap:34px;align-items:stretch}
+.og-card{border-radius:26px;padding:28px 36px;border:3px solid var(--line);background:var(--panel)}
+.og-card>b{display:block;font-size:44px;line-height:1.25}
+.og-card>b small{font-size:28px;color:var(--muted);font-weight:700;margin-left:10px}
+.og-card p{font-size:30px;line-height:1.5;margin-top:16px}
+.og-card p b{color:var(--amber-t)}
+.og-grow{border-color:var(--teal);background:#e6f7f4}
+.og-stages{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:26px;height:290px}
+.og-stages>div{display:grid;grid-template-columns:44px 44px;grid-template-rows:1fr auto;column-gap:10px;align-items:end;justify-items:center;width:200px}
+.og-stages>div span{grid-column:1/3;margin-top:12px;font-size:24px;line-height:1.35;text-align:center;font-weight:700;color:var(--sub);width:220px;white-space:nowrap}
+.og-stages i{display:block;width:44px;border-radius:10px 10px 4px 4px}
+.og-stages em{font-style:normal;font-size:48px;color:var(--muted);align-self:center}
+.og-grow i.org,.og-key i.org{background:var(--teal)}
+.og-grow i.nrv,.og-key i.nrv{background:var(--violet)}
+.og-key{display:flex;align-items:center;gap:12px;margin-top:16px;font-size:24px;color:var(--muted);font-weight:700}
+.og-key i{display:inline-block;width:26px;height:16px;border-radius:4px;margin-left:16px}
+.og-right{display:flex;flex-direction:column;gap:26px}
+.og-copy{border-color:var(--blue);background:#e8f2fc}
+.og-paths{display:flex;flex-direction:column;gap:14px;margin-top:20px}
+.og-paths>div{display:grid;grid-template-columns:110px 1fr 50px 110px;align-items:center;gap:10px}
+.og-paths span{font-size:28px;font-weight:800;color:var(--muted)}
+.og-paths i{font-style:normal;padding:12px 20px;border-radius:14px;background:#fff;border:2px solid var(--line);font-size:27px;font-weight:700}
+.og-paths i.skip{border:2px dashed var(--blue);color:#1d64a8}
+.og-paths i.brain{text-align:center;background:var(--violet);border-color:var(--violet);color:#fff}
+.og-paths em{font-style:normal;font-size:40px;color:var(--muted);text-align:center}
+.og-claim{flex:1;border-color:var(--amber);background:var(--amber-bg)}
+.og-claim p{font-size:34px;margin-top:0;font-weight:700}
+.og-claim s{color:var(--muted)}
+.og-claim .og-value{margin-top:18px;font-size:29px;font-weight:500}
+
+/* ---- research themes ---- */
+.themes{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.theme{position:relative;padding:30px 40px 30px 130px;border-radius:26px;background:var(--panel);border:3px solid var(--blue);min-height:250px}
+.theme .n{position:absolute;left:34px;top:30px;display:grid;place-items:center;width:72px;height:72px;border-radius:50%;background:var(--blue);color:#fff;font-size:40px;font-weight:800}
+.theme>b{display:block;font-size:42px;line-height:1.3}
+.theme p{margin-top:14px;font-size:30px;line-height:1.5;color:var(--sub)}
+.theme p b{color:#1d64a8}
+.themes-foot{margin-top:40px;text-align:center;font-size:42px;font-weight:800;color:var(--amber-t)}
+
+/* ---- the whole NN (Netron), full width, scrolled up and down ---- */
+.stage:has(.netron-scroll){padding:40px 96px 0}
+.netron-head{margin-bottom:18px;padding-bottom:12px}
+.netron-head h2{font-size:52px}
+.netron-head h2 small{margin-left:28px;font-size:26px;font-weight:500;color:var(--muted)}
+.netron-scroll{height:900px;overflow-y:auto;overflow-x:hidden;cursor:grab;border-top:2px solid var(--line);overscroll-behavior:contain;user-select:none}
+.netron-scroll.dragging{cursor:grabbing}
+.netron-scroll img{display:block;width:100%;height:auto;pointer-events:none}
+.netron-scroll::-webkit-scrollbar{width:18px}
+.netron-scroll::-webkit-scrollbar-thumb{background:#c5d0da;border-radius:9px;border:4px solid #fff}
+
+/* live demo: which plays the pitch graph lays over each other */
+.play-picks{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 4px;min-height:0}
+.play-picks:empty{display:none}
+.play-picks label{display:inline-flex;align-items:center;gap:6px;font-size:20px;font-weight:700;cursor:pointer;user-select:none;color:var(--sub)}
+.play-picks input{width:20px;height:20px;margin:0;accent-color:var(--c);cursor:pointer}
+.play-picks i{display:inline-block;width:24px;height:6px;border-radius:3px;background:var(--c)}
+.g-play{fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+
+/* ---- presence (気配): kehai-call, kehai-yamabiko, kehai-art ---- */
+.kh-card{border-radius:28px;padding:34px 44px;background:var(--panel);border:3px solid var(--blue);display:flex;flex-direction:column;gap:22px}
+.kh-card>b{font-size:44px;line-height:1.3}
+.kh-card>b span{color:var(--amber-t)}
+.kh-card p{font-size:32px;line-height:1.5;color:var(--sub)}
+.kh-card p b{color:var(--amber-t)}
+.kh-call{display:grid;grid-template-columns:1fr 1.15fr;gap:44px}
+.kh-bars{display:flex;flex-direction:column;gap:26px;margin:10px 0}
+.kh-bars div{display:grid;grid-template-columns:120px 1fr 150px;align-items:center;gap:18px}
+.kh-bars span{font-size:34px;font-weight:800}
+.kh-bars i{display:block;height:54px;border-radius:12px;background:var(--teal)}
+.kh-bars i.z{background:var(--red)}
+.kh-bars em{font-style:normal;font-size:36px;font-weight:800;color:var(--sub)}
+.kh-cues{border-color:var(--amber);background:var(--amber-bg)}
+.kh-cues ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:20px}
+.kh-cues li{display:flex;align-items:center;gap:22px;font-size:32px;line-height:1.4;color:var(--sub)}
+.kh-cues li i{flex:none;display:grid;place-items:center;width:66px;height:66px;border-radius:50%;background:var(--amber);color:#fff;font-style:normal;font-weight:800;font-size:32px}
+.kh-cues li b{color:var(--text)}
+.kh-foot{margin:40px auto 0;width:fit-content;padding:18px 44px;border-radius:999px;background:#fdece8;border:3px solid var(--red);font-size:42px;font-weight:800}
+.kh-foot b{color:var(--red)}
+.kh-src{position:absolute;left:96px;bottom:34px;font-size:22px;color:var(--muted)}
+
+.kh-line{display:grid;grid-template-columns:1fr 56px 1fr 56px 1fr 56px 1fr;align-items:stretch;margin-top:20px}
+.kh-line>em{font-style:normal;align-self:center;text-align:center;font-size:52px;color:var(--muted)}
+.kh-step{position:relative;display:flex;flex-direction:column;gap:18px;padding:70px 30px 30px;border-radius:26px;background:var(--panel);border:3px solid var(--blue);min-height:440px}
+.kh-step .kh-n{position:absolute;left:30px;top:-30px;display:grid;place-items:center;width:72px;height:72px;border-radius:50%;background:var(--blue);color:#fff;font-size:38px;font-weight:800}
+.kh-step>b{font-size:54px}
+.kh-step p{font-size:32px;line-height:1.5;color:var(--sub);flex:1}
+.kh-step p b{color:var(--amber-t)}
+.kh-step small{align-self:flex-start;padding:8px 22px;border-radius:999px;background:var(--amber-bg);border:2px solid var(--amber);color:var(--amber-t);font-size:28px;font-weight:800}
+.kh-step.kh-last{border-color:var(--amber);background:var(--amber-bg)}
+.kh-step.kh-last .kh-n{background:var(--amber)}
+.kh-axis{position:relative;margin:34px 0 0;height:60px}
+.kh-axis:before{content:"";position:absolute;left:0;right:30px;top:28px;height:6px;border-radius:3px;background:linear-gradient(90deg,#cfdbe6,var(--amber))}
+.kh-axis:after{content:"";position:absolute;right:0;top:15px;border:16px solid transparent;border-left:30px solid var(--amber);border-right:0}
+.kh-axis span{position:absolute;left:50%;top:-4px;transform:translateX(-50%);padding:0 24px;background:#fff;font-size:30px;color:var(--muted);white-space:nowrap}
+.kh-orch{margin-top:26px;text-align:center;font-size:46px;font-weight:800}
+.kh-orch b{color:var(--amber-t)}
+
+.kh-vs{display:grid;grid-template-columns:1fr 1fr;gap:50px}
+.kh-tag{align-self:flex-start;padding:6px 24px;border-radius:999px;background:var(--blue);color:#fff;font-size:30px;font-weight:800}
+.kh-body{border-color:var(--amber);background:var(--amber-bg)}
+.kh-body .kh-tag{background:var(--amber)}
+.kh-card small{font-size:30px;color:var(--muted)}
+.kh-card small b{color:var(--amber-t)}
+.kh-wave{display:flex;align-items:center;height:120px;gap:0}
+.kh-wave i{display:block;height:100%}
+.kh-wave .flat{flex:1.3;background:linear-gradient(transparent 58px,#b8c6d3 58px,#b8c6d3 62px,transparent 62px)}
+.kh-wave .pre{flex:1.3;background:repeating-linear-gradient(90deg,transparent 0 14px,#e8b968 14px 20px);-webkit-mask:linear-gradient(90deg,#0003,#000);mask:linear-gradient(90deg,#0003,#000);clip-path:polygon(0 46%,100% 22%,100% 78%,0 54%)}
+.kh-wave .burst{flex:1;background:repeating-linear-gradient(90deg,var(--blue) 0 6px,transparent 6px 12px)}
+.kh-body .kh-wave .burst{background:repeating-linear-gradient(90deg,var(--amber) 0 6px,transparent 6px 12px)}
+.kh-art{margin-top:40px;display:flex;flex-direction:column;gap:12px;padding:28px 44px;border-radius:26px;border:3px solid var(--teal);background:#e6f7f4}
+.kh-art b{font-size:44px;color:#0d7a6f}
+.kh-art span{font-size:32px;line-height:1.5;color:var(--sub)}
+/* cards side by side, focused one at a time: lifted, not grown */
+.focusing .kh-line>.focus-on,.focusing .kh-call>.focus-on,.focusing .kh-vs>.focus-on{transform:translateY(-10px)}
+.kh-vs .kh-card{padding:40px 50px;gap:26px}
+.kh-vs .kh-card p{font-size:40px}
+.kh-vs .kh-card small{font-size:32px}
+.kh-vs .kh-wave{height:170px}
+.kh-vs .kh-wave .flat{background:linear-gradient(transparent 83px,#b8c6d3 83px,#b8c6d3 87px,transparent 87px)}
+.kh-call .kh-card{padding:40px 48px}
+.kh-cues li{font-size:34px}
+.kh-call .kh-card p{font-size:34px}
+.kh-ask{margin:-14px 0 30px;font-size:40px;font-weight:800;color:var(--sub)}
+.kh-call .kh-lag>b{font-size:40px}
+.kh-lag p b{white-space:nowrap}
+.kh-step{min-height:400px}.kh-step p{font-size:37px}.kh-orch{margin-top:40px;font-size:50px}
+.kh-svg{display:block;width:100%;height:auto;margin:4px 0}
+.view .v-sub{margin-top:-14px}
+.og-claim .og-core{margin-top:18px;padding-top:16px;border-top:2px solid #e8c68a;font-size:30px;font-weight:700}
