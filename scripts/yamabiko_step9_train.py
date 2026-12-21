@@ -476,9 +476,12 @@ class Step9:
                 **({} if self.shortcut is None else
                    {"shortcut": {k: v.detach().clone() for k, v in self.shortcut.state_dict().items()}})}
 
-    def load(self, st):
-        self.recall.load_state_dict(st["memory"]); self.actuator.load_state_dict(st["actuator"])
-        self.valve.load_state_dict(st["valve"])
+    def load(self, st, skip=()):
+        self.recall.load_state_dict(st["memory"])
+        if "actuator" not in skip:                   # --fresh actuator: the one drawn afresh stays (any width)
+            self.actuator.load_state_dict(st["actuator"])
+        if "valve" not in skip:
+            self.valve.load_state_dict(st["valve"])
         if self.shortcut is not None and "shortcut" in st:
             self.shortcut.load_state_dict(st["shortcut"])
 
@@ -524,6 +527,8 @@ def main():
                     help="learning rates of parts, e.g. memory=1e-4,key=1e-4 (Adam moves every weight by about its rate "
                          "per step whatever the gradient's size: a part with large weights hardly moves at the others' rate)")
     ap.add_argument("--init", default=None, help="an earlier run's .pt to carry on from")
+    ap.add_argument("--fresh", default="", help="with --init: these parts (actuator, valve) are not taken from it - "
+                    "they stay as --reset or --actuator-hidden drew them (comma-separated)")
     ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
     ap.add_argument("--voice-weight", type=float, default=.3)
@@ -627,8 +632,9 @@ def main():
     if resets:
         model.reset(resets, args.seed + 100)
     if args.init:                                   # carry on from an earlier run's kept state (drift still from the start)
-        model.load(torch.load(args.init, map_location=dev, weights_only=False)["state"])
-        print(f"from {args.init}", flush=True)
+        fresh = [p for p in args.fresh.split(",") if p]
+        model.load(torch.load(args.init, map_location=dev, weights_only=False)["state"], skip=fresh)
+        print(f"from {args.init}" + (f" (kept as drawn afresh: {', '.join(fresh)})" if fresh else ""), flush=True)
     params = model.parameters(parts)
     if args.probe:
         gen = torch.Generator(dev).manual_seed(args.seed)
