@@ -30,13 +30,13 @@ def test_blind_moves_are_short_and_slow():
 
 def test_moves_stay_in_the_range():
     s = make()
-    s.do({"op": "origin", "mm": 100})
+    s.do({"op": "origin", "mm": web.RANGE_MM - 5})
     assert s.do({"op": "jog", "mm": 10, "speed": 150, "accel": 1e9}) is None
-    assert s.port.sent[-1].split()[1] == str(7000 - round(100 / web.STEP_MM))
+    assert s.port.sent[-1].split()[1] == str(round(web.RANGE_MM / web.STEP_MM) - round((web.RANGE_MM - 5) / web.STEP_MM))
     assert int(s.port.sent[-1].split()[3]) == round(web.MAX_ACCEL / web.STEP_MM)
     assert s.do({"op": "jog", "mm": -1})                       # still moving
     idle(s)
-    assert s.state()["mm"] == 105.0
+    assert abs(s.state()["mm"] - web.RANGE_MM) < .02
     assert s.do({"op": "hold", "mm": 1})                       # at the end already
     assert s.do({"op": "trips", "mm": 5, "count": 2})          # would leave the range
     assert s.do({"op": "trips", "mm": -5, "count": 2}) is None
@@ -52,3 +52,10 @@ def test_a_held_button_stops_when_the_page_goes_quiet():
     assert s.busy
     idle(s, 1.5)
     assert s.port.sent[-1] == "X" and 15 < s.state()["mm"] < 45
+
+
+def test_the_page_and_the_sketch_have_the_same_range():
+    sketch = (pathlib.Path(__file__).resolve().parents[1] / "mcu/stepper_jog/stepper_jog.ino").read_text(encoding="utf8")
+    words = {w[1]: int(w[2].rstrip("L")) for w in map(str.split, sketch.splitlines()) if w[:1] == ["#define"]}
+    assert words["STROKE"] == round(web.RANGE_MM / web.STEP_MM) <= words["MAX_STEPS"]
+    assert "@" not in web.PAGE.replace("@media", "")

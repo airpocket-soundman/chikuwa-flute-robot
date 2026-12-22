@@ -15,8 +15,8 @@
 #include <Arduino.h>
 #include <stm32u5xx.h>
 
-#define MAX_STEPS 8000L
-#define STROKE 7000L             // 105 mm: the range in use
+#define MAX_STEPS 9000L          // 135 mm
+#define STROKE 8667L             // 130 mm: the range in use (RANGE_MM of scripts/yamabiko_stepper_web.py)
 #define MAX_VEL 10000L           // 150 mm/s (750 rpm); the slide is rated for 80 mm/s = 5333
 
 static uint32_t cyc_us;             // CPU cycles a microsecond, measured: micros() is too slow for 10000 steps/s

@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STEP_MM = 12 / 800            # 12 mm a turn, 800 microsteps a turn
-RANGE_MM = 105.0
+RANGE_MM = 130.0              # STROKE of mcu/stepper_jog; 115 mm of it had been run before (docs/stepper.md)
 MAX_MM_S = 150.0
 MAX_ACCEL = 6000.0            # mm/s^2: the last that kept its place without the plunger (docs/stepper.md)
 BLIND_MM_S = 20.0             # while the place is not known: slow, and
@@ -172,7 +172,7 @@ class Stepper:
                     return "先に基準の位置を決めてください"
                 n, count = round(float(d["mm"]) / STEP_MM), min(max(int(d["count"]), 1), 20)
                 if n == 0 or not 0 <= self.steps + n <= round(RANGE_MM / STEP_MM):
-                    return "往復の先が 0〜105 mm の外に出ます"
+                    return f"往復の先が 0〜{RANGE_MM:g} mm の外に出ます"
                 self.busy = True
                 self.port.write(f"O {self.steps}\nR {n} {count} {v} {a}\n")
                 return None
@@ -221,18 +221,18 @@ select{width:100%;background:var(--card)}.sub{color:var(--sub);font-size:14px;ma
 #msg{min-height:1.6em;color:var(--stop);margin:4px 0 0}
 </style><main><h1>アクチュエーター手動操作</h1>
 <section><div id="mm">--</div><div id="st" aria-live="polite">接続中</div>
-<div class="bar"><i id="dot" hidden></i></div><div class="ends"><span>0 mm 低音側</span><span>105 mm 高音側</span></div><p id="msg" role="alert"></p></section>
+<div class="bar"><i id="dot" hidden></i></div><div class="ends"><span>0 mm 低音側</span><span>@RANGE@ mm 高音側</span></div><p id="msg" role="alert"></p></section>
 <section><h2>押している間だけ動かす</h2><div class="row"><button class="go hold" data-hold="-1">◀ 低音側</button><button class="go hold" data-hold="1">高音側 ▶</button></div>
 <h2 style="margin-top:16px">決まった距離だけ動かす(mm)</h2><div class="row" id="jogs"></div></section>
 <section><h2>速さ</h2><label>速度 <b id="vv">20</b> mm/秒<input type="range" id="speed" min="5" max="150" step="5" value="20"></label>
 <label>加速<select id="accel"><option value="300">ゆっくり(0.3 m/s²)</option><option value="1500">普通(1.5 m/s²)</option><option value="6000">最大(6 m/s²)</option></select></label>
 <p class="sub" id="cap"></p></section>
-<section><h2>基準の位置</h2><div class="row"><button data-origin="0">今の位置を 0 mm(低音側)にする</button><button data-origin="105">今の位置を 105 mm(高音側)にする</button></div>
+<section><h2>基準の位置</h2><div class="row"><button data-origin="0">今の位置を 0 mm(低音側)にする</button><button data-origin="@RANGE@">今の位置を @RANGE@ mm(高音側)にする</button></div>
 <div class="row" style="margin-top:8px"><button id="forget">位置がずれた(基準を取り消す)</button></div>
 <p class="sub">位置はパルスの数で、実測ではありません。脱調したら基準を取り消して、決め直してください。</p></section>
-<section><h2>位置を指定して動かす</h2><div class="row"><input type="number" id="to" min="0" max="105" step="0.5" value="50" aria-label="行き先 mm"><button class="go need" id="goto">この位置へ</button></div>
-<div class="row" style="margin-top:8px"><button class="need" data-to="0">0</button><button class="need" data-to="26">26</button><button class="need" data-to="52.5">52.5</button><button class="need" data-to="79">79</button><button class="need" data-to="105">105</button></div>
-<h2 style="margin-top:16px">往復させる</h2><div class="row"><label>距離 mm <input type="number" id="tm" min="-105" max="105" step="0.5" value="10"></label><label>回数 <input type="number" id="tn" min="1" max="20" value="5"></label></div>
+<section><h2>位置を指定して動かす</h2><div class="row"><input type="number" id="to" min="0" max="@RANGE@" step="0.5" value="50" aria-label="行き先 mm"><button class="go need" id="goto">この位置へ</button></div>
+<div class="row" style="margin-top:8px">@PLACES@</div>
+<h2 style="margin-top:16px">往復させる</h2><div class="row"><label>距離 mm <input type="number" id="tm" min="-@RANGE@" max="@RANGE@" step="0.5" value="10"></label><label>回数 <input type="number" id="tn" min="1" max="20" value="5"></label></div>
 <div class="row"><button class="go need" id="trips">今の位置から往復</button></div></section></main>
 <div id="stopbar"><button id="stop">止める</button></div>
 <script>
@@ -254,6 +254,8 @@ document.querySelectorAll('[data-origin]').forEach(b=>b.onclick=()=>send({op:'or
 $('goto').onclick=()=>send({op:'goto',mm:+$('to').value});document.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>send({op:'goto',mm:+b.dataset.to}));
 $('trips').onclick=()=>send({op:'trips',mm:+$('tm').value,count:+$('tn').value});poll();
 </script></html>"""
+PAGE = PAGE.replace("@RANGE@", f"{RANGE_MM:g}").replace("@PLACES@", "".join(
+    f'<button class="need" data-to="{RANGE_MM * k / 4:g}">{RANGE_MM * k / 4:g}</button>' for k in range(5)))
 
 
 def handler(stepper):
