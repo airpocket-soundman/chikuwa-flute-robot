@@ -343,6 +343,10 @@ class Step9:
                 da, dv = sc(hid[:, t], hid[:, min(t + AHEAD, T - 1)], code)
                 fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
                 pwm = torch.tanh(actuator.head(fast)[:, 0])
+                if played is not None:
+                    played.append(pwm.detach())
+                if effort_weight and train:
+                    w_pwm.append(pwm)
                 xv = valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev)
                 h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
                 p_open = torch.sigmoid(valve.out(h)[:, 0])
