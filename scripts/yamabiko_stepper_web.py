@@ -228,18 +228,22 @@ select{width:100%;background:var(--card)}.sub{color:var(--sub);font-size:14px;ma
 <div class="row"><button class="go" id="trips">今の位置から往復</button></div></section></main>
 <div id="stopbar"><button id="stop">止める</button></div>
 <script>
-const $=i=>document.getElementById(i);let S={},alive=null,seq=0;
-async function send(o){try{const r=await fetch('cmd',{method:'POST',headers:{'Content-Type':'application/json','X-Stepper':'1'},body:JSON.stringify({speed:+$('speed').value,accel:+$('accel').value,...o})});const j=await r.json();if(j.error)$('msg').textContent=j.error;else if(o.op!='alive'&&o.op!='stop')$('msg').textContent='';show(j.state);return !j.error}catch(e){$('msg').textContent='UNO Q につながりません';return false}}
+const $=i=>document.getElementById(i);let S={},alive=null,seq=0,held=null;
+async function send(o){try{const r=await fetch('cmd',{method:'POST',headers:{'Content-Type':'application/json','X-Stepper':'1'},body:JSON.stringify({speed:+$('speed').value,accel:+$('accel').value,...o})});const j=await r.json();if(j.error){if(o.op!='hold'||!j.state.busy)$('msg').textContent=j.error}else if(o.op!='alive'&&o.op!='stop')$('msg').textContent='';show(j.state);return !j.error}catch(e){$('msg').textContent='UNO Q につながりません';return false}}
 function show(s){S=s;speeds();const k=s.mm!==null;$('mm').textContent=k?s.mm.toFixed(1)+' mm':'位置は未設定';$('st').textContent=!s.ready?'テスト用プログラムの応答を待っています':s.busy?'動作中(表示は動く前の位置)':'停止中';
 $('dot').hidden=!k;if(k)$('dot').style.left=Math.min(100,Math.max(0,s.mm/s.range*100))+'%';if(s.note)$('msg').textContent=s.note;
 document.querySelectorAll('main button').forEach(b=>{if(!b.dataset.hold)b.disabled=!s.ready||s.busy||(b.classList.contains('need')&&!k)})}
 function speeds(){$('vv').textContent=$('speed').value}
 async function poll(){try{show(await(await fetch('state')).json())}catch(e){$('st').textContent='UNO Q につながりません'}setTimeout(poll,S.busy?150:600)}
 for(const d of [-10,-1,-0.1,0.1,1,10]){const b=document.createElement('button');b.textContent=(d>0?'+':'−')+Math.abs(d);b.onclick=()=>send({op:'jog',mm:d});$('jogs').append(b)}
-async function release(){if(alive===null)return;clearInterval(alive);alive=null;seq++;await send({op:'stop'})}
-document.querySelectorAll('[data-hold]').forEach(b=>{const start=async()=>{if(alive!==null)return;const me=++seq;alive=setInterval(()=>send({op:'alive'}),200);const ok=await send({op:'hold',mm:+b.dataset.hold});if(me!==seq){if(ok)send({op:'stop'})}else if(!ok){clearInterval(alive);alive=null}};
-b.addEventListener('pointerdown',e=>{if(e.button)return;b.setPointerCapture(e.pointerId);start()});for(const n of ['pointerup','pointercancel','lostpointercapture','blur'])b.addEventListener(n,release);
-b.addEventListener('contextmenu',e=>e.preventDefault());b.addEventListener('keydown',e=>{if((e.key==' '||e.key=='Enter')&&!e.repeat){e.preventDefault();start()}});b.addEventListener('keyup',release)});
+async function release(){if(alive===null)return;clearInterval(alive);alive=held=null;seq++;await send({op:'stop'})}
+document.querySelectorAll('[data-hold]').forEach(b=>{const start=async()=>{if(alive!==null)return;const me=++seq;held=b;alive=setInterval(()=>send({op:'alive'}),200);let ok;
+// still on the ramp of the last move: ask again while the button is down
+while(!(ok=await send({op:'hold',mm:+b.dataset.hold}))&&S.busy&&me===seq)await new Promise(r=>setTimeout(r,60));
+if(me!==seq){if(ok)send({op:'stop'})}else if(!ok){clearInterval(alive);alive=held=null}};
+b.addEventListener('pointerdown',e=>{if(e.button)return;b.setPointerCapture(e.pointerId);start()});for(const n of ['pointerup','pointercancel','lostpointercapture','blur'])b.addEventListener(n,()=>{if(held===b)release()});   // the button pressed before loses the focus now: not a release
+
+b.addEventListener('contextmenu',e=>e.preventDefault());b.addEventListener('keydown',e=>{if((e.key==' '||e.key=='Enter')&&!e.repeat){e.preventDefault();start()}});b.addEventListener('keyup',()=>{if(held===b)release()})});
 addEventListener('blur',release);document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
 $('speed').oninput=speeds;$('stop').onclick=()=>{release();send({op:'stop'})};
 document.querySelectorAll('[data-origin]').forEach(b=>b.onclick=()=>send({op:'origin',mm:+b.dataset.origin}));$('forget').onclick=()=>send({op:'forget'});
