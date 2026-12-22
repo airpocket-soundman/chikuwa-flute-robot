@@ -36,7 +36,9 @@ PITCH_FRAME = 320      # 20 ms window for the pitch heard at each step
 PITCH_FMIN, PITCH_FMAX = 300.0, 4000.0   # the first rig's home sounds 400..421 Hz
 RMS_GATE_DB = -60.0    # quieter windows count as silence (the room is about -64 dBFS)
 STATUS = struct.Struct("<IIHHHBBhhH")
+STATUS_STEPPER = struct.Struct("<IIHHHBBhhHh")   # a firmware built with ACT_STEPPER: act_pos at the end
 FLAG_BUTTON, FLAG_VALVE, FLAG_FAN, FLAG_TIMEOUT, FLAG_SERVO_SILENT = 1, 2, 4, 8, 16
+FLAG_HOMED, FLAG_HOMING = 32, 64                # the stepper only
 
 
 @dataclass
@@ -52,6 +54,7 @@ class Status:
     servo_pos: int
     cmd_age_ms: int
     t_rx: float
+    act_pos: int | None = None      # the stepper: 0..1000 of the stroke, -1 before home; None: the DC actuator
 
 
 def next_packet(b):
@@ -219,6 +222,22 @@ class Link:
         self.send(b"C" + struct.pack("<hB", p, (1 if valve else 0) | (2 if brake else 0)))
         self.keep_fan()
 
+    def move(self, position: float, valve: bool) -> None:
+        """The stepper: where the plunger is to stand, 0 (home, the low end) .. 1 of the stroke.  Send it every
+        control step in place of ``command``; the firmware ignores the place until home has been found."""
+        p = int(round(max(0.0, min(1.0, float(position))) * 1000.0))
+        self.send(b"M" + struct.pack("<HB", p, 1 if valve else 0))
+        self.keep_fan()
+
+    def home(self) -> None:
+        """The stepper: find home by driving into the low stop.  Sent once; then ``move(0, False)`` every
+        control step (ignored until home is found) keeps the 100 ms watchdog from breaking it off."""
+        self.send(b"H")
+
+    def stepper_limits(self, stroke: int = 0, vel: int = 0, accel: int = 0) -> None:
+        """Stroke [microsteps], top speed [microsteps/s], acceleration [microsteps/s per ms]; 0 keeps one."""
+        self.send(b"Z" + struct.pack("<HHH", stroke, vel, accel))
+
     def fan(self, on: bool, duty: float) -> None:
         self.fan_wanted = (bool(on), float(duty))
         self.send(b"F" + struct.pack("<BH", 1 if on else 0, int(round(max(0.0, min(1.0, duty)) * 1000))))
@@ -284,6 +303,9 @@ class Link:
                 self._take_audio(first, np.frombuffer(payload[6:], np.int16))
             elif typ == "Y" and len(payload) == STATUS.size:
                 self._take_status(Status(*STATUS.unpack(payload), t))
+            elif typ == "Y" and len(payload) == STATUS_STEPPER.size:
+                *fields, act_pos = STATUS_STEPPER.unpack(payload)
+                self._take_status(Status(*fields, t, act_pos))
             elif typ == "T":
                 self.texts.append(payload.decode(errors="replace"))
             elif typ == "U":

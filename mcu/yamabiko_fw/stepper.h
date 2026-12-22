@@ -1,4 +1,5 @@
-// Stepper actuator of Yamabiko No.1, prepared 2026-12-14 and not yet fitted: the brushed DC linear
+// Stepper actuator of Yamabiko No.1, prepared 2026-12-14, on the bench without the plunger 2026-12-22
+// (a TB6600 at 1/4 step, 0.5 A; where the text below says TMC2209, see the top of docs/stepper.md): the brushed DC linear
 // actuator wears out from the repeated direction reversals a play is made of, so it is to be replaced by
 // a NEMA11 on a 12 mm pitch trapezoidal screw (T-type CNC slide, MGN8H block, 6.5 Ncm holding torque).
 //
@@ -65,12 +66,19 @@
 #define HOME_MARGIN_PERMILLE  200u      // extra budget over the travel, against a wrong estimate
 
 // TIM5 counts TIM2's output through the internal trigger.  The number below selects TIM2 as TIM5's
-// trigger: take it from the "TIMx internal trigger connection" table of RM0456 for the STM32U585 before
-// the first build -- it is not the same across STM32 families.  Where the connection turns out not to
+// trigger: 1, tried out on the UNO Q 2026-12-22 (of 0..15 only 1 counts, one for one with the edges on PA0).  Where the connection turns out not to
 // exist, drop STEP_COUNT_TIM5 and the position falls back to the integral of the commanded velocity,
 // which differs from the pulses actually emitted by at most one a tick.
 #define STEP_COUNT_TIM5 1
-#define STEP_COUNT_TS   1u              // TIM5 slave-mode TS[4:0] for ITR(TIM2) -- CONFIRM IN RM0456
+#define STEP_COUNT_TS   1u              // TIM5 slave-mode TS[4:0] for ITR(TIM2)
+#define STEP_LEAD_US    20u             // from DIR (or a start) to the first pulse: the driver's set-up time
+// STEP_DRY: everything runs but the driver is never switched on, to check the pulses and the count
+
+#ifdef STEP_DRY
+static const int step_dry = 1;
+#else
+static const int step_dry = 0;
+#endif
 
 enum { HOME_IDLE = 0, HOME_APPROACHING, HOME_CRAWLING };
 
@@ -90,11 +98,28 @@ static uint32_t step_clamped;            // commands cut by the soft limits, for
 static uint32_t step_homes;              // times home has been found
 static uint32_t step_timer_clk;
 
+// The counter itself is stopped, not only its output: TRGO goes on at every update, so a running TIM2 would
+// have TIM5 count steps that never left the pin.  A start is made STEP_LEAD_US before an update, so the first
+// rising edge comes with an update like all the others and is counted.
 static void step_gate(bool on) {
   if (on == step_running) return;
   step_running = on;
-  if (on) TIM2->CCER |= TIM_CCER_CC1E;
-  else    TIM2->CCER &= ~TIM_CCER_CC1E;
+  if (on) {
+    TIM2->CNT = TIM2->ARR - step_timer_clk / 1000000u * STEP_LEAD_US;
+    TIM2->CCER |= TIM_CCER_CC1E;
+    TIM2->CR1 |= TIM_CR1_CEN;
+  } else {
+    TIM2->CR1 &= ~TIM_CR1_CEN;
+    TIM2->CCER &= ~TIM_CCER_CC1E;
+  }
+}
+
+static void step_period(uint32_t speed) {
+  uint32_t arr = step_timer_clk / speed;
+  if (!step_running) TIM2->CR1 &= ~TIM_CR1_ARPE;       // standing: the new period counts from the start
+  TIM2->ARR = arr;
+  TIM2->CR1 |= TIM_CR1_ARPE;
+  TIM2->CCR1 = arr / 2;
 }
 
 static void step_set_dir(int8_t dir) {
@@ -107,6 +132,9 @@ static void step_set_dir(int8_t dir) {
 
 static void step_enable(bool on) {       // nEN is active low
   step_enabled = on;
+#ifdef STEP_DRY
+  on = false;
+#endif
   if (on) GPIOA->BSRR = (1u << (3 + 16));
   else    GPIOA->BSRR = (1u << 3);
 }
@@ -124,11 +152,12 @@ static void step_setup() {
   TIM2->CCER = 0;                        // gated off until there is somewhere to go
   TIM2->CR2 = (2u << TIM_CR2_MMS_Pos);   // TRGO on update, for TIM5 to count
   TIM2->EGR = TIM_EGR_UG;
-  TIM2->CR1 |= TIM_CR1_CEN;
+  TIM2->CNT = 0;                         // it runs only while there are steps to make (step_gate)
 
 #ifdef STEP_COUNT_TIM5
   TIM5->PSC = 0;                         // count TIM2's pulses in hardware, read once a millisecond
   TIM5->ARR = 0xFFFFFFFFu;
+  TIM5->EGR = TIM_EGR_UG;                // take the prescaler in now: the core leaves TIM5 dividing by 5
   TIM5->SMCR = (STEP_COUNT_TS << TIM_SMCR_TS_Pos) | (7u << TIM_SMCR_SMS_Pos);   // external clock mode 1
   TIM5->CNT = 0;
   TIM5->CR1 = TIM_CR1_CEN;
@@ -156,6 +185,7 @@ static int32_t step_pulses_since_last() {
 }
 
 static void step_command(int32_t target) {
+  if (!step_homed || step_homing) return;   // the place is not known (yet): nothing to aim from
   if (target < 0) { target = 0; step_clamped++; }
   if (target > (int32_t)step_stroke) { target = (int32_t)step_stroke; step_clamped++; }
   step_target = target;                  // the soft limits: a bad command cannot drive into the far stop
@@ -169,6 +199,7 @@ static void step_crawl_ms(uint32_t microsteps) {
 }
 
 static void step_home() {
+  if (step_homing) return;               // sent again while under way
   step_enable(true);
   if (step_homed && step_pos > HOME_APPROACH) {
     step_homing = HOME_APPROACHING;      // the position is known: run down at speed, crawl the last 12 mm
@@ -190,6 +221,11 @@ static int32_t isqrt32(int32_t v) {
 // Every millisecond: take in the pulses that went out, work out the velocity the ramp allows, and set it.
 static void step_tick() {
   step_pos += step_pulses_since_last();
+  if (!step_homed && !step_homing) {       // nowhere to go before home is found
+    step_vel = 0;
+    step_gate(false);
+    return;
+  }
 
   if (step_homing == HOME_CRAWLING) {
     if ((int32_t)(millis() - step_crawl_until) >= 0) {   // stalled against the stop: here is home
@@ -204,8 +240,7 @@ static void step_tick() {
     }
     step_set_dir(-1);
     step_vel = -(int32_t)HOME_VEL;
-    TIM2->ARR = step_timer_clk / HOME_VEL;
-    TIM2->CCR1 = TIM2->ARR / 2;
+    step_period(HOME_VEL);
     step_gate(true);
     return;
   }
@@ -219,8 +254,17 @@ static void step_tick() {
     return;
   }
 
+  if (away <= 1 && step_vel < 1000 && step_vel > -1000) {   // there, to a step: no hunting about it
+    step_vel = 0;
+    step_gate(false);
+    return;
+  }
+
   // The fastest we may still be going and be able to stop in what is left: v = sqrt(2 a d).
-  int64_t square = 2ll * (int64_t)step_accel * 1000ll * away;
+  // What goes out before the next look is taken off first.
+  int32_t ahead = away - (step_vel < 0 ? -step_vel : step_vel) / 1000;
+  if (ahead < 1) ahead = 1;
+  int64_t square = 2ll * (int64_t)step_accel * 1000ll * ahead;
   int32_t ceiling = square >= (int64_t)step_max_vel * step_max_vel
                       ? (int32_t)step_max_vel : isqrt32((int32_t)square);
   int32_t want = d > 0 ? ceiling : -ceiling;
@@ -237,20 +281,25 @@ static void step_tick() {
     return;
   }
   step_set_dir(step_vel > 0 ? 1 : -1);
-  TIM2->ARR = step_timer_clk / (uint32_t)speed;
-  TIM2->CCR1 = TIM2->ARR / 2;
+  step_period((uint32_t)speed);
   step_gate(true);
 }
 
 // What the watchdog does when the controller goes quiet: stop where we stand.  The driver is only let go
 // once home has been found and we are sitting on the stop, where nothing can fall -- a 12 mm lead does not
 // hold itself (25.5 degrees of lead angle), so letting go anywhere else would drop the plunger.
+// It stops down the ramp: a dead stop from speed would lose steps and with them the position.
 static void step_safe() {
-  step_target = step_pos;
-  step_vel = 0;
-  step_homing = HOME_IDLE;
-  step_gate(false);
-  if (step_homed && step_pos <= HOME_APPROACH) step_enable(false);
+  if (step_homing) {                     // broken off: the position stays unknown
+    step_homing = HOME_IDLE;
+    step_vel = 0;
+    step_gate(false);
+    step_enable(false);
+    return;
+  }
+  int32_t run = (int32_t)((int64_t)step_vel * step_vel / (2ll * step_accel * 1000ll));
+  step_target = step_pos + (step_vel < 0 ? -run : run);
+  if (step_homed && step_vel == 0 && step_pos <= HOME_APPROACH) step_enable(false);
 }
 
 #endif  // YAMABIKO_STEPPER_H

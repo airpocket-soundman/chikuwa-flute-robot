@@ -536,7 +536,7 @@ static void send_status(uint32_t now) {
 }
 
 static void info() {
-  char s[200];
+  char s[240];
   snprintf(s, sizeof(s), "INFO fw yamabiko_fw link crc16 clock %s cyc_per_us %lu streaming %d frames %lu overruns %lu max_loop_us %lu cmd_bad %lu",
            clk_name, (unsigned long)cyc_per_us, streaming, (unsigned long)frames_now(),
            (unsigned long)overruns, (unsigned long)max_loop_us, (unsigned long)cmd_bad);
@@ -553,6 +553,13 @@ static void info() {
            (int)((GPIOF->IDR >> 14) & 1), (int)((GPIOF->IDR >> 15) & 1), (unsigned long)(I2C4->ISR & 0xFFFFFu),
            (unsigned long)presses_board, (unsigned long)presses_panel, (unsigned long)panel_events_sent);
   send_text(s);
+#ifdef ACT_STEPPER
+  snprintf(s, sizeof(s), "STEP pos %ld target %ld vel %ld stroke %lu max %lu accel %lu homed %d homing %d homes %lu clamped %lu clk %lu dry %d",
+           (long)step_pos, (long)step_target, (long)step_vel, (unsigned long)step_stroke, (unsigned long)step_max_vel,
+           (unsigned long)step_accel, step_homed, step_homing, (unsigned long)step_homes,
+           (unsigned long)step_clamped, (unsigned long)step_timer_clk, step_dry);
+  send_text(s);
+#endif
 }
 
 // Bytes of a command after the sync byte, without the sum (0: not a command).
@@ -590,7 +597,11 @@ static void run_cmd(const uint8_t *b) {
     if (!servo_live && (step_target != step_pos || (b[3] & 1)))
       servo_goal(valve_open ? valve_pos_open : valve_pos_closed, 0);
     valve_set((b[3] & 1) != 0);
-  } else if (c == 'H') {
+    last_cmd_ms = millis();
+    cmd_timed_out = false;
+  } else if (c == 'H') {                         // once; then 'M' every control step for the watchdog, ignored till home
+    last_cmd_ms = millis();
+    cmd_timed_out = false;
     step_home();                                 // drive into the home stop and call that zero
   } else if (c == 'Z') {                         // stroke [microsteps], top speed [microsteps/s],
     uint16_t stroke, vel, accel;                 // acceleration [microsteps/s per ms]

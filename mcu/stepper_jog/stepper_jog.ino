@@ -9,7 +9,7 @@
 //   D steps vel accel    the same train with the motor let go: checks the timing, nothing moves
 //   W                    are the three wires on? (no motion, see wires())
 //   S pul dir ena        hold the three outputs at 0 / 1, for a meter at the driver's terminals
-//   X                    stop (also during a move) and let the motor go
+//   X                    stop (during a move: down its ramp) and let the motor go
 // A move is cut to MAX_STEPS and MAX_VEL.  TB6600: ENA with current through it lets the motor go, so PA3 low = on.
 // The fan, the valve and the DC driver are held off: this sketch makes no sound but the motor's own.
 #include <Arduino.h>
@@ -63,7 +63,7 @@ static bool jog(long steps, long vel, long accel, bool power, bool lone = true) 
   long n = labs(steps);
   if (n > MAX_STEPS) n = MAX_STEPS;
   vel = constrain(vel, 50L, MAX_VEL);
-  accel = constrain(accel, 100L, 400000L);
+  accel = constrain(accel, 100L, 3200000L);
   enable(power);
   pin(1, up);
   if (lone) delay(200);          // the driver wakes up and the rotor settles on a pole
@@ -82,7 +82,11 @@ static bool jog(long steps, long vel, long accel, bool power, bool lone = true) 
     while (DWT->CYCCNT - up_at < 10 * cyc_us) {}
     pin(0, false);
     next += (uint32_t)(1e6f * cyc_us / v);                // from the last step's due time, so delays do not add up
-    if ((i & 31) == 0 && Serial1.available() && Serial1.read() == 'X') { i++; stopped = true; break; }
+    if (!stopped && (i & 31) == 0 && Serial1.available() && Serial1.read() == 'X') {
+      stopped = true;                            // down the ramp, not dead: a dead stop loses steps
+      long left = (long)(v * v / (2.0f * accel));
+      if (i + 1 + left < n) n = i + 1 + left;
+    }
   }
   if (power) pos += up ? i : -i;
   if (!lone) return !stopped;
