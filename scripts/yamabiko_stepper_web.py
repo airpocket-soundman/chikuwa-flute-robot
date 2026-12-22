@@ -226,7 +226,7 @@ select{width:100%;background:var(--card)}.sub{color:var(--sub);font-size:14px;ma
 <h2 style="margin-top:16px">決まった距離だけ動かす(mm)</h2><div class="row" id="jogs"></div></section>
 <section><h2>速さ</h2><label>速度 <b id="vv">20</b> mm/秒<input type="range" id="speed" min="5" max="150" step="5" value="20"></label>
 <label>加速<select id="accel"><option value="300">ゆっくり(0.3 m/s²)</option><option value="1500">普通(1.5 m/s²)</option><option value="6000">最大(6 m/s²)</option></select></label>
-<p class="sub">仕様の最高速は80 mm/秒です。基準を決めるまでは20 mm/秒までに抑えます。</p></section>
+<p class="sub" id="cap"></p></section>
 <section><h2>基準の位置</h2><div class="row"><button data-origin="0">今の位置を 0 mm(低音側)にする</button><button data-origin="105">今の位置を 105 mm(高音側)にする</button></div>
 <div class="row" style="margin-top:8px"><button id="forget">位置がずれた(基準を取り消す)</button></div>
 <p class="sub">位置はパルスの数で、実測ではありません。脱調したら基準を取り消して、決め直してください。</p></section>
@@ -238,9 +238,10 @@ select{width:100%;background:var(--card)}.sub{color:var(--sub);font-size:14px;ma
 <script>
 const $=i=>document.getElementById(i);let S={},alive=null,seq=0;
 async function send(o){try{const r=await fetch('cmd',{method:'POST',headers:{'Content-Type':'application/json','X-Stepper':'1'},body:JSON.stringify({speed:+$('speed').value,accel:+$('accel').value,...o})});const j=await r.json();if(j.error)$('msg').textContent=j.error;else if(o.op!='alive'&&o.op!='stop')$('msg').textContent='';show(j.state);return !j.error}catch(e){$('msg').textContent='UNO Q につながりません';return false}}
-function show(s){S=s;const k=s.mm!==null;$('mm').textContent=k?s.mm.toFixed(1)+' mm':'位置は未設定';$('st').textContent=!s.ready?'テスト用プログラムの応答を待っています':s.busy?'動作中(表示は動く前の位置)':'停止中';
+function show(s){S=s;speeds();const k=s.mm!==null;$('mm').textContent=k?s.mm.toFixed(1)+' mm':'位置は未設定';$('st').textContent=!s.ready?'テスト用プログラムの応答を待っています':s.busy?'動作中(表示は動く前の位置)':'停止中';
 $('dot').hidden=!k;if(k)$('dot').style.left=Math.min(100,Math.max(0,s.mm/s.range*100))+'%';if(s.note)$('msg').textContent=s.note;
 document.querySelectorAll('main button').forEach(b=>{if(!b.dataset.hold)b.disabled=!s.ready||s.busy||(b.classList.contains('need')&&!k)})}
+function speeds(){const v=+$('speed').value,k=S.mm!=null,c=!k&&v>20;$('vv').textContent=c?'20(選択は '+v+')':v;$('cap').textContent=c?'基準の位置が未設定なので、20 mm/秒に抑えています。下の「基準の位置」を決めると、選んだ速度で動きます。':'仕様の最高速は80 mm/秒です。短い距離では、加速が「ゆっくり」だと選んだ速度に届きません。';$('cap').style.color=c?'var(--stop)':''}
 async function poll(){try{show(await(await fetch('state')).json())}catch(e){$('st').textContent='UNO Q につながりません'}setTimeout(poll,S.busy?150:600)}
 for(const d of [-10,-1,-0.1,0.1,1,10]){const b=document.createElement('button');b.textContent=(d>0?'+':'−')+Math.abs(d);b.onclick=()=>send({op:'jog',mm:d});$('jogs').append(b)}
 async function release(){if(alive===null)return;clearInterval(alive);alive=null;seq++;await send({op:'stop'})}
@@ -248,7 +249,7 @@ document.querySelectorAll('[data-hold]').forEach(b=>{const start=async()=>{if(al
 b.addEventListener('pointerdown',e=>{if(e.button)return;b.setPointerCapture(e.pointerId);start()});for(const n of ['pointerup','pointercancel','lostpointercapture','blur'])b.addEventListener(n,release);
 b.addEventListener('contextmenu',e=>e.preventDefault());b.addEventListener('keydown',e=>{if((e.key==' '||e.key=='Enter')&&!e.repeat){e.preventDefault();start()}});b.addEventListener('keyup',release)});
 addEventListener('blur',release);document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
-$('speed').oninput=()=>$('vv').textContent=$('speed').value;$('stop').onclick=()=>{release();send({op:'stop'})};
+$('speed').oninput=speeds;$('stop').onclick=()=>{release();send({op:'stop'})};
 document.querySelectorAll('[data-origin]').forEach(b=>b.onclick=()=>send({op:'origin',mm:+b.dataset.origin}));$('forget').onclick=()=>send({op:'forget'});
 $('goto').onclick=()=>send({op:'goto',mm:+$('to').value});document.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>send({op:'goto',mm:+b.dataset.to}));
 $('trips').onclick=()=>send({op:'trips',mm:+$('tm').value,count:+$('tn').value});poll();
