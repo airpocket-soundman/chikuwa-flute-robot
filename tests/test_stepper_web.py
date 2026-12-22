@@ -21,25 +21,29 @@ def make():
     return s
 
 
-def test_blind_moves_are_short_and_slow():
+def test_no_range_is_kept():
     s = make()
-    assert s.do({"op": "goto", "mm": 50})                      # no place yet
-    assert s.do({"op": "jog", "mm": 80, "speed": 150}) is None
-    assert s.port.sent[-1].split()[:3] == ["J", str(round(10 / web.STEP_MM)), str(round(20 / web.STEP_MM))]
-
-
-def test_moves_stay_in_the_range():
-    s = make()
-    s.do({"op": "origin", "mm": web.RANGE_MM - 5})
-    assert s.do({"op": "jog", "mm": 10, "speed": 150, "accel": 1e9}) is None
-    assert s.port.sent[-1].split()[1] == str(round(web.RANGE_MM / web.STEP_MM) - round((web.RANGE_MM - 5) / web.STEP_MM))
-    assert int(s.port.sent[-1].split()[3]) == round(web.MAX_ACCEL / web.STEP_MM)
+    assert s.do({"op": "goto", "mm": 50})                      # no place yet: nowhere to count from
+    assert s.do({"op": "jog", "mm": 80, "speed": 150, "accel": 1e9}) is None
+    assert s.port.sent[-1].split() == ["J", str(round(80 / web.STEP_MM)), str(round(150 / web.STEP_MM)),
+                                       str(round(web.MAX_ACCEL / web.STEP_MM))]
     assert s.do({"op": "jog", "mm": -1})                       # still moving
     idle(s)
-    assert abs(s.state()["mm"] - web.RANGE_MM) < .02
-    assert s.do({"op": "hold", "mm": 1})                       # at the end already
-    assert s.do({"op": "trips", "mm": 5, "count": 2})          # would leave the range
-    assert s.do({"op": "trips", "mm": -5, "count": 2}) is None
+    s.do({"op": "origin", "mm": web.RANGE_MM})
+    assert s.do({"op": "jog", "mm": 10, "speed": 150}) is None
+    idle(s)
+    assert abs(s.state()["mm"] - web.RANGE_MM - 10) < .02
+    s.do({"op": "origin", "mm": 0})
+    assert s.do({"op": "goto", "mm": -5, "speed": 150}) is None
+    idle(s)
+    assert abs(s.state()["mm"] + 5) < .02
+
+
+def test_trips_stopped_on_the_way_keep_the_place():
+    s = make()
+    s.do({"op": "origin", "mm": 0})
+    s._line("DONE 5 round trips, 90 ms one way, pos 400")
+    assert s.state()["mm"] == 6.0
 
 
 def test_a_held_button_stops_when_the_page_goes_quiet():
@@ -54,8 +58,8 @@ def test_a_held_button_stops_when_the_page_goes_quiet():
     assert s.port.sent[-1] == "X" and 15 < s.state()["mm"] < 45
 
 
-def test_the_page_and_the_sketch_have_the_same_range():
+def test_a_held_button_fits_the_longest_move_of_the_sketch():
     sketch = (pathlib.Path(__file__).resolve().parents[1] / "mcu/stepper_jog/stepper_jog.ino").read_text(encoding="utf8")
     words = {w[1]: int(w[2].rstrip("L")) for w in map(str.split, sketch.splitlines()) if w[:1] == ["#define"]}
-    assert words["STROKE"] == round(web.RANGE_MM / web.STEP_MM) <= words["MAX_STEPS"]
+    assert words["MAX_STEPS"] == round(web.FAR_MM / web.STEP_MM)
     assert "@" not in web.PAGE.replace("@media", "")

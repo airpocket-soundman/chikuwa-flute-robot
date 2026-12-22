@@ -3,20 +3,19 @@
 // Nothing moves until a line arrives on Serial1 (/dev/ttyHS1, 921600 baud):
 //   ?                    who are you
 //   J steps vel accel    move by `steps` microsteps (800 = one turn = 12 mm), top speed [steps/s], accel [steps/s^2]
-//   O pos                this place is `pos` microsteps from the low end of the range (forgotten at a reset)
-//   G pos vel accel      go to `pos`, cut to 0..STROKE; refused until O has been given.  Up = the high notes
-//   R steps n vel accel  n round trips of `steps` from here without a rest, inside 0..STROKE (needs O)
+//   O pos                this place is `pos` microsteps from the low end (forgotten at a reset)
+//   G pos vel accel      go to `pos`; refused until O has been given.  Up = the high notes
+//   R steps n vel accel  n round trips of `steps` from here without a rest, n up to 50
 //   D steps vel accel    the same train with the motor let go: checks the timing, nothing moves
 //   W                    are the three wires on? (no motion, see wires())
 //   S pul dir ena        hold the three outputs at 0 / 1, for a meter at the driver's terminals
 //   X                    stop (during a move: down its ramp) and let the motor go
-// A move is cut to MAX_STEPS and MAX_VEL.  TB6600: ENA with current through it lets the motor go, so PA3 low = on.
+// No range is kept: a move can run into the end of the slide.  It is cut to MAX_STEPS and MAX_VEL.  TB6600: ENA with current through it lets the motor go, so PA3 low = on.
 // The fan, the valve and the DC driver are held off: this sketch makes no sound but the motor's own.
 #include <Arduino.h>
 #include <stm32u5xx.h>
 
-#define MAX_STEPS 9000L          // 135 mm
-#define STROKE 8667L             // 130 mm: the range in use (RANGE_MM of scripts/yamabiko_stepper_web.py)
+#define MAX_STEPS 20000L         // 300 mm, twice the slide: only against a slip of the keyboard
 #define MAX_VEL 10000L           // 150 mm/s (750 rpm); the slide is rated for 80 mm/s = 5333
 
 static uint32_t cyc_us;             // CPU cycles a microsecond, measured: micros() is too slow for 10000 steps/s
@@ -132,7 +131,6 @@ void loop() {
     else if (line[0] == 'W') wires();
     else if (sscanf(line, "O %ld", &s) == 1) { pos = s; pos_known = true; Serial1.println("ORIGIN SET"); }
     else if (sscanf(line, "G %ld %ld %ld", &s, &v, &a) == 3) {
-      s = constrain(s, 0L, STROKE);
       if (!pos_known) Serial1.println("NO ORIGIN");
       else if (s == pos) Serial1.println("THERE");
       else jog(s - pos, v, a, true);
@@ -140,7 +138,7 @@ void loop() {
     else if (sscanf(line, "S %d %d %d", &p, &d, &e) == 3) { pin(0, p); pin(1, d); pin(3, e); Serial1.println("HELD"); }
     else if (sscanf(line, "J %ld %ld %ld", &s, &v, &a) == 3 && s != 0) jog(s, v, a, true);
     else if (sscanf(line, "R %ld %ld %ld %ld", &s, &n, &v, &a) == 4) {
-      if (!pos_known || pos + s < 0 || pos + s > STROKE || n < 1 || n > 50) { Serial1.println("OUT OF RANGE"); continue; }
+      if (s == 0 || n < 1 || n > 50) { Serial1.println("OUT OF RANGE"); continue; }
       enable(true);
       delay(200);
       uint32_t t = millis();

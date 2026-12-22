@@ -32,7 +32,7 @@
 > （`flash.sh` で書き込み、`jog.py` で命令。先に `yamabiko_server.py` を止める）。
 >
 > **手動操作のページ**: UNO Q で `python3 scripts/yamabiko_stepper_web.py`（MCU は `mcu/stepper_jog`、`yamabiko_server.py` は止めておく）→ `http://<UNO Q>:8090/`。
-> 可動域は 130 mm（8667 ステップ、2026-12-22 ユーザー指示）。実際に通して動かしたのは 115 mm までで、残りは未確認。本番ファームウェアの初期値は 105 mm のまま。
+> 手動操作では動く範囲を制限しない（2026-12-22 ユーザー指示。端に当たると脱調し、位置の数えがずれる）。本番ファームウェアの範囲は 105 mm のまま。
 >
 > **本番ファームウェア**（`mcu/yamabiko_fw`、`-DACT_STEPPER`）は、ドライバを切ったまま（`-DSTEP_DRY`）で原点出し・移動・通信切れの停止を確かめた
 > （`scripts/yamabiko_stepper_check.py`、位置の数えは目標から ±1 ステップ以内）。TIM5 のトリガは `TS = 1` で正しい（総当たりで実測）。

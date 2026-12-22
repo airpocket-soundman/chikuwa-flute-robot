@@ -4,7 +4,7 @@ yamabiko_server.py stopped (both want /dev/ttyHS1).  No fan and no sound.
     python3 scripts/yamabiko_stepper_web.py [--port 8090]        then http://<UNO Q>:8090/
     python scripts/yamabiko_stepper_web.py --fake --host 127.0.0.1     the page alone on a PC, nothing moves
 
-The place is counted, not measured: after a stall it is wrong until it is set again on the page.  A held button
+No range is kept: a move can run into the end of the slide, where the motor stalls.  The place is counted, not measured: after a stall it is wrong until it is set again on the page.  A held button
 moves only while the page keeps saying so (HOLD_S); like the play page there is no password, home LAN only.
 """
 import argparse
@@ -16,12 +16,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STEP_MM = 12 / 800            # 12 mm a turn, 800 microsteps a turn
-RANGE_MM = 130.0              # STROKE of mcu/stepper_jog; 115 mm of it had been run before (docs/stepper.md)
+RANGE_MM = 130.0              # what the bar and the place buttons span; not a limit
 MAX_MM_S = 150.0
 MAX_ACCEL = 6000.0            # mm/s^2: the last that kept its place without the plunger (docs/stepper.md)
-BLIND_MM_S = 20.0             # while the place is not known: slow, and
-BLIND_MM = 10.0               # a click no further than this
-FAR_MM = 119.0                # a held button without a known place: up to the sketch's longest move
+FAR_MM = 300.0                # a held button: the sketch's longest move, twice the slide
 HOLD_S = 0.7
 
 
@@ -115,6 +113,9 @@ class Stepper:
             m = re.match(r"DONE (-?\d+) of ", line)
             if m:
                 self.steps += int(m[1])
+            m = re.match(r"DONE \d+ round trips.* pos (-?\d+)", line)
+            if m:
+                self.steps = int(m[1])           # not where it began when it was stopped on the way
             if line.startswith(("DONE", "OUT OF RANGE", "NO ORIGIN")):
                 self.busy, self.held = False, None
                 if not line.startswith("DONE"):
@@ -137,8 +138,6 @@ class Stepper:
     def _speed(self, d):
         v = min(max(float(d.get("speed", 20)), 5.0), MAX_MM_S)
         a = min(max(float(d.get("accel", 300)), 100.0), MAX_ACCEL)
-        if not self.known:
-            v = min(v, BLIND_MM_S)
         return round(v / STEP_MM), round(a / STEP_MM)
 
     def do(self, d):
@@ -160,19 +159,16 @@ class Stepper:
                 return "動いている間は次の命令を受け付けません"
             self.note = ""
             if op == "origin":
-                mm = min(max(float(d["mm"]), 0.0), RANGE_MM)
-                self.steps, self.known = round(mm / STEP_MM), True
+                self.steps, self.known = round(float(d["mm"]) / STEP_MM), True
                 return None
             if op == "forget":
                 self.known = False
                 return None
             v, a = self._speed(d)
             if op == "trips":
-                if not self.known:
-                    return "先に基準の位置を決めてください"
                 n, count = round(float(d["mm"]) / STEP_MM), min(max(int(d["count"]), 1), 20)
-                if n == 0 or not 0 <= self.steps + n <= round(RANGE_MM / STEP_MM):
-                    return f"往復の先が 0〜{RANGE_MM:g} mm の外に出ます"
+                if n == 0:
+                    return "往復の距離が 0 です"
                 self.busy = True
                 self.port.write(f"O {self.steps}\nR {n} {count} {v} {a}\n")
                 return None
@@ -183,17 +179,13 @@ class Stepper:
             elif op in ("jog", "hold"):
                 mm = float(d["mm"])
                 if op == "hold":
-                    mm = (RANGE_MM + 1 if self.known else FAR_MM) * (1 if mm > 0 else -1)
-                elif not self.known:
-                    mm = min(max(mm, -BLIND_MM), BLIND_MM)
+                    mm = FAR_MM if mm > 0 else -FAR_MM
                 target = self.steps * STEP_MM + mm
             else:
                 return "知らない命令です"
-            if self.known:
-                target = min(max(target, 0.0), RANGE_MM)
             n = round(target / STEP_MM) - self.steps
             if n == 0:
-                return "範囲の端なので、これ以上は動きません" if op != "goto" else None
+                return None
             self.busy = True
             self.held = time.monotonic() if op == "hold" else None
             self.port.write(f"J {n} {v} {a}\n")
@@ -226,14 +218,14 @@ select{width:100%;background:var(--card)}.sub{color:var(--sub);font-size:14px;ma
 <h2 style="margin-top:16px">決まった距離だけ動かす(mm)</h2><div class="row" id="jogs"></div></section>
 <section><h2>速さ</h2><label>速度 <b id="vv">20</b> mm/秒<input type="range" id="speed" min="5" max="150" step="5" value="20"></label>
 <label>加速<select id="accel"><option value="300">ゆっくり(0.3 m/s²)</option><option value="1500">普通(1.5 m/s²)</option><option value="6000">最大(6 m/s²)</option></select></label>
-<p class="sub" id="cap"></p></section>
+<p class="sub">仕様の最高速は80 mm/秒です。短い距離では、加速が「ゆっくり」だと選んだ速度に届きません。</p></section>
 <section><h2>基準の位置</h2><div class="row"><button data-origin="0">今の位置を 0 mm(低音側)にする</button><button data-origin="@RANGE@">今の位置を @RANGE@ mm(高音側)にする</button></div>
 <div class="row" style="margin-top:8px"><button id="forget">位置がずれた(基準を取り消す)</button></div>
-<p class="sub">位置はパルスの数で、実測ではありません。脱調したら基準を取り消して、決め直してください。</p></section>
-<section><h2>位置を指定して動かす</h2><div class="row"><input type="number" id="to" min="0" max="@RANGE@" step="0.5" value="50" aria-label="行き先 mm"><button class="go need" id="goto">この位置へ</button></div>
+<p class="sub">動く範囲の制限はありません。端に当たると脱調して、表示の位置がずれます。</p><p class="sub">位置はパルスの数で、実測ではありません。脱調したら基準を取り消して、決め直してください。</p></section>
+<section><h2>位置を指定して動かす</h2><div class="row"><input type="number" id="to" step="0.5" value="50" aria-label="行き先 mm"><button class="go need" id="goto">この位置へ</button></div>
 <div class="row" style="margin-top:8px">@PLACES@</div>
-<h2 style="margin-top:16px">往復させる</h2><div class="row"><label>距離 mm <input type="number" id="tm" min="-@RANGE@" max="@RANGE@" step="0.5" value="10"></label><label>回数 <input type="number" id="tn" min="1" max="20" value="5"></label></div>
-<div class="row"><button class="go need" id="trips">今の位置から往復</button></div></section></main>
+<h2 style="margin-top:16px">往復させる</h2><div class="row"><label>距離 mm <input type="number" id="tm" step="0.5" value="10"></label><label>回数 <input type="number" id="tn" min="1" max="20" value="5"></label></div>
+<div class="row"><button class="go" id="trips">今の位置から往復</button></div></section></main>
 <div id="stopbar"><button id="stop">止める</button></div>
 <script>
 const $=i=>document.getElementById(i);let S={},alive=null,seq=0;
@@ -241,7 +233,7 @@ async function send(o){try{const r=await fetch('cmd',{method:'POST',headers:{'Co
 function show(s){S=s;speeds();const k=s.mm!==null;$('mm').textContent=k?s.mm.toFixed(1)+' mm':'位置は未設定';$('st').textContent=!s.ready?'テスト用プログラムの応答を待っています':s.busy?'動作中(表示は動く前の位置)':'停止中';
 $('dot').hidden=!k;if(k)$('dot').style.left=Math.min(100,Math.max(0,s.mm/s.range*100))+'%';if(s.note)$('msg').textContent=s.note;
 document.querySelectorAll('main button').forEach(b=>{if(!b.dataset.hold)b.disabled=!s.ready||s.busy||(b.classList.contains('need')&&!k)})}
-function speeds(){const v=+$('speed').value,k=S.mm!=null,c=!k&&v>20;$('vv').textContent=c?'20(選択は '+v+')':v;$('cap').textContent=c?'基準の位置が未設定なので、20 mm/秒に抑えています。下の「基準の位置」を決めると、選んだ速度で動きます。':'仕様の最高速は80 mm/秒です。短い距離では、加速が「ゆっくり」だと選んだ速度に届きません。';$('cap').style.color=c?'var(--stop)':''}
+function speeds(){$('vv').textContent=$('speed').value}
 async function poll(){try{show(await(await fetch('state')).json())}catch(e){$('st').textContent='UNO Q につながりません'}setTimeout(poll,S.busy?150:600)}
 for(const d of [-10,-1,-0.1,0.1,1,10]){const b=document.createElement('button');b.textContent=(d>0?'+':'−')+Math.abs(d);b.onclick=()=>send({op:'jog',mm:d});$('jogs').append(b)}
 async function release(){if(alive===null)return;clearInterval(alive);alive=null;seq++;await send({op:'stop'})}
