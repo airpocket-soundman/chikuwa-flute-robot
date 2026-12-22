@@ -4,6 +4,8 @@ step4 の時点で「何が NN で、何がまだ NN でないか」を整理し
 **聞く → 動く → 鳴った音を聞く** を閉じるまでの段取りをまとめた。次にこの作業を始める人（人でも Claude でも）が、
 この文書だけで全体と次の一手を掴めることを目指している。
 
+**この計画は step8 まで。step8 以降（E2E 学習、事前学習なし、モデルの改良、可塑性）の目的と到達目標は [e2e-roadmap.md](e2e-roadmap.md)。**
+
 機体・基板・UNO Q の扱いは [handoff.md](handoff.md)、step ごとの詳細は [step1.md](step1.md)〜[step4.md](step4.md)。
 
 ---

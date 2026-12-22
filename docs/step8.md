@@ -582,3 +582,4 @@ UNO Q（グラフ、ロボットは動かさない、録音の口笛 12 秒）: 
 
 - step8e1（E2E）の書き出しは、統合グラフと NumPy で調が 6.5 cent ほど食い違う（未解決、step9 で直す）
 - 次は step9（E2E での追加学習）: docs/step9.md
+- step8 以降の目的と step ごとの到達目標: [e2e-roadmap.md](e2e-roadmap.md)
