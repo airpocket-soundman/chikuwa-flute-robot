@@ -531,7 +531,7 @@ def main():
                     help="learning rates of parts, e.g. memory=1e-4,key=1e-4 (Adam moves every weight by about its rate "
                          "per step whatever the gradient's size: a part with large weights hardly moves at the others' rate)")
     ap.add_argument("--init", default=None, help="an earlier run's .pt to carry on from")
-    ap.add_argument("--fresh", default="", help="with --init: these parts (actuator, valve) are not taken from it - "
+    ap.add_argument("--fresh", default="", help="with --init: these parts are not taken from it (memory, key and hold are drawn afresh again) - "
                     "they stay as --reset or --actuator-hidden drew them (comma-separated)")
     ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
     ap.add_argument("--hearing-grad", action="store_true", help="the gradient through what is heard (the ear's input)")
@@ -639,6 +639,9 @@ def main():
         fresh = [p for p in args.fresh.split(",") if p]
         model.load(torch.load(args.init, map_location=dev, weights_only=False)["state"], skip=fresh)
         print(f"from {args.init}" + (f" (kept as drawn afresh: {', '.join(fresh)})" if fresh else ""), flush=True)
+        again = [p for p in fresh if p in ("memory", "key", "hold")]
+        if again:                                   # these sit inside the memory's state: drawn afresh once more after it
+            model.reset(again, args.seed + 100)
     params = model.parameters(parts)
     if args.probe:
         gen = torch.Generator(dev).manual_seed(args.seed)
