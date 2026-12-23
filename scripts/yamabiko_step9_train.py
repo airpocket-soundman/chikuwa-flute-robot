@@ -44,6 +44,7 @@ import time
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torch import nn
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts"))
@@ -61,6 +62,18 @@ from yamabiko_twin_finetune import load_twin, repeat, rigs_around  # noqa: E402
 
 PARTS = ("memory", "key", "hold", "actuator", "valve")
 AHEAD = 4            # ticks: the shortcut also gives the score's code this far ahead
+
+
+class Residual(nn.Module):
+    """x + MLP(LayerNorm(x)): one pre-LayerNorm residual block."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.body = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, width))
+
+    def forward(self, x):
+        return x + self.body(self.norm(x))
 
 
 class Shortcut(torch.nn.Module):
@@ -116,6 +129,10 @@ class Step9:
             import dataclasses
             self.actuator = NNTwinPerformer(self.eval_plant,
                                             dataclasses.replace(self.actuator.config, hidden=wide)).to(dev)
+        deep = int(getattr(args, "actuator_deep", 0) or 0)
+        if deep:                                    # step11d: residual blocks (pre-LayerNorm) between the cell and the head
+            h = self.actuator.config.hidden
+            self.actuator.head = nn.Sequential(*[Residual(h) for _ in range(deep)], *self.actuator.head).to(dev)
         self.valve = ValveNN.from_checkpoint(torch.load(args.valve, map_location=dev, weights_only=False),
                                              self.eval_plant.config.normalize, dev)
         self.k = self.actuator.config.tick
@@ -580,6 +597,8 @@ def main():
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
     ap.add_argument("--actuator-hidden", type=int, default=0,
                     help="the actuator's recurrent width (the checkpoint's by default); another width starts from random")
+    ap.add_argument("--actuator-deep", type=int, default=0,
+                    help="step11d: this many residual blocks between the actuator's cell and its head (PyTorch only)")
     ap.add_argument("--bound", type=int, default=0, metavar="ITERATIONS",
                     help="with --eval-only: what the instrument allows - the motor's command itself taught by the played "
                          "pitch for this many iterations a chunk (the score's pitch and voice given, heard exactly)")
