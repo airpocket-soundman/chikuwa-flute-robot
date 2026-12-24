@@ -13,7 +13,9 @@ What is different from ``Step9.play(train=True)``:
   listener's first state, the microphone's noise of every 10 ms), and read from fixed tensors
 * the score is recalled before the step, without a gradient: ONLY the actuator and the valve can learn here
   (--parts actuator / actuator,valve).  The memory, key and hold inside the graph are not done.
-* not done either: --shortcut, --practice, --memory-weight, --upstream-every
+* the upstream organs (memory, key, hold) learn inside the step too (2026-12-25): the songs' codes padded to the
+  longest song, every song's key computed at once (``keys``), --memory-weight; see ``recall_fixed``
+* not done: --shortcut, --practice, --upstream-every, the Transformer memory
 
     python scripts/yamabiko_step9_graph.py check --device cpu --batch 8 -- <yamabiko_step9_train.py's arguments>
     python scripts/yamabiko_step9_graph.py time --device cuda --batch 256 -- <the same>
@@ -33,6 +35,7 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import gc
 import pathlib
 import sys
 import time
@@ -43,12 +46,13 @@ import torch.nn.functional as F
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts"))
+import yamabiko_step8_e2e as train_e2e  # noqa: E402
 import yamabiko_step9_train as train  # noqa: E402
 from flute_rl.yamabiko import ear_hearing  # noqa: E402
 from flute_rl.yamabiko.physical_plant import listener_for  # noqa: E402
 from flute_rl.yamabiko.step8 import HOMING_STEPS  # noqa: E402
 from yamabiko_memory_train import batch as make_batch  # noqa: E402
-from yamabiko_step8_e2e import cut, laid_out, settled  # noqa: E402
+from yamabiko_step8_e2e import KEY_MED_SCALE, cut, laid_out, memory_loss, settled  # noqa: E402
 from yamabiko_twin_finetune import repeat, rigs_around  # noqa: E402
 
 
@@ -138,14 +142,74 @@ def longest(model, data):
     return n
 
 
+def keys(recall, raw, p, mask):
+    """``Recall.key`` of every song at once: (B,) cents added, from the recalled pitch and voice probability of the
+    instants listened (``mask``).  The instants not listened are sorted last with no weight and the song's highest
+    pitch, where they change nothing."""
+    m = mask.bool()
+    w = p ** 4 * mask
+    mass = w.sum(1)
+    top = torch.where(m, raw, raw.new_full((), float("-inf"))).amax(1, keepdim=True)
+    order = torch.argsort(torch.where(m, raw.detach(), raw.new_full((), float("inf"))), 1)
+    x, ww = torch.where(m, raw, top).gather(1, order), w.gather(1, order)
+    cw = torch.cumsum(ww, 1)
+    at = (cw - ww / 2) / cw[:, -1:].clamp_min(1e-12)
+    B, L = raw.shape
+
+    def interp(xq):
+        idx = torch.searchsorted(at.detach().contiguous(), xq.contiguous()).clamp(1, L - 1)
+        a0, a1, x0, x1 = at.gather(1, idx - 1), at.gather(1, idx), x.gather(1, idx - 1), x.gather(1, idx)
+        frac = ((xq - a0) / (a1 - a0).clamp_min(1e-12)).clamp(0, 1)
+        return x0 + frac * (x1 - x0)
+
+    q = interp(recall.levels[None].expand(B, -1))
+    med = interp(raw.new_full((B, 1), .5))
+    f = torch.cat([(q - med) / 100.0, torch.log(mass.clamp_min(1e-12))[:, None] / 5.0], 1)
+    if recall.key_full:
+        f = torch.cat([f, (med - (recall.low + recall.high) / 2) / KEY_MED_SCALE], 1)
+        shift = 100.0 * recall.keynet(f)[:, 0]
+    else:
+        shift = (recall.low + recall.high) / 2 - med[:, 0] + 100.0 * recall.keynet(f)[:, 0]
+    return torch.where(mass < 2, torch.zeros_like(shift), shift)
+
+
+def recall_fixed(model, S):
+    """``Recall.forward`` and the score laid out in the actuator's time, on the fixed tensors (with gradient).
+    -> the score as the play reads it, and what the upstream's own loss reads."""
+    recall, memory = model.recall, model.recall.memory
+    ear, mask = S["ear"], S["mask"]
+    W, G = memory.write(ear, mask)
+    r = torch.einsum("bvk,tk->btv", W, memory.code(S["steps"]))
+    out = memory.dec(torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))
+    raw, vlog = train_e2e.RAW_MID + train_e2e.RAW_HALF * out[..., 0], out[..., 1]
+    p = torch.sigmoid(vlog)
+    cents = torch.clamp(recall.held(raw, p) + keys(recall, raw, p, mask)[:, None], recall.low, recall.high)
+    inside = S["inside"]
+    in_c, in_p = cents.gather(1, S["lay"]), p.gather(1, S["lay"])
+    in_v = (in_p >= .5) & inside
+    in_s = in_p * inside
+    dtype = in_c.dtype
+    return {"in_c": in_c, "in_p": in_p, "in_v": in_v, "soft": in_s, "a_voice": in_s if model.soft_voice else in_v.to(dtype),
+            "v_voice": in_s if model.soft_valve else in_v.to(dtype), "organ": (cents, vlog, S["target"], S["voice"], mask)}
+
+
+def upstream_of(model, args):
+    """Whether the step reaches the memory, the key or the hold (they learn, or their own loss is asked)."""
+    return any(q.requires_grad for part in ("memory", "key", "hold") for q in model.part(part))
+
+
 @torch.no_grad()
-def prepare(model, items, rigs, generator, plant, total):
-    """What a step reads, at the fixed length ``total`` ticks: the score as the memory recalls it (no gradient),
-    the reference, the masks, and every random number ``play`` would draw, in its order."""
+def prepare(model, items, rigs, generator, plant, total, upstream=False):
+    """What a step reads, at the fixed length ``total`` ticks: the score as the memory recalls it (no gradient;
+    with ``upstream`` what the memory reads instead, padded to the longest song), the reference, the masks, and
+    every random number ``play`` would draw, in its order."""
     dev = model.dev
     ear, target, voice, mask = make_batch(items, dev)
     n = mask.sum(1).long()
-    cents, p, raw, vlog = model.recall(ear, mask)
+    if upstream:                                         # the recall is the step's: here only what it reads
+        cents, p = target, voice
+    else:
+        cents, p, raw, vlog = model.recall(ear, mask)
     in_c, inside = laid_out(cents, n, model.lead, model.tail)
     in_p, _ = laid_out(p, n, model.lead, model.tail)
     in_v = (in_p >= .5) & inside
@@ -187,6 +251,17 @@ def prepare(model, items, rigs, generator, plant, total):
            "in_v": pad(in_v), "w_voice": pad(w_voice), "n_onset": (ref_v & ~keep).sum().clamp_min(1).to(dtype),
            "n_keep": keep.sum().clamp_min(1).to(dtype), "n_in": inside.sum().clamp_min(1).to(dtype),
            "n_all": torch.tensor(float(B * T), device=dev, dtype=dtype), "pos0": pos0, "tape": tape}
+    if upstream:
+        for name in ("in_c", "a_voice", "v_voice", "in_v"):     # made in the step
+            del out[name]
+        L, long = ear.shape[1], total - model.lead - model.tail
+
+        def wide(x):
+            return torch.cat([x, torch.zeros(B, long - L, *x.shape[2:], device=dev, dtype=x.dtype)], 1)
+
+        t = torch.arange(total, device=dev)[None] - model.lead
+        out.update(ear=wide(ear), mask=wide(mask), target=wide(target), voice=wide(voice),
+                   steps=torch.arange(long, device=dev), lay=torch.minimum(t.clamp(min=0).expand(B, -1), n[:, None] - 1))
     out.update({f"rig.{k}": v for k, v in vars(rigs).items() if torch.is_tensor(v)})
     out.update({f"ear.{k}": v for k, v in vars(first).items() if torch.is_tensor(v)})
     return out
@@ -198,13 +273,15 @@ def fill(static, fresh):
         static[k].copy_(v)
 
 
-def play_fixed(model, S, rigs, first, plant, truncate, voice_weight):
+def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None):
     """``Step9.play(train=True)`` on the fixed tensors ``S``: every window's loss backpropagated as it ends.
+    ``score``: the score as the step recalled it (leaves: the windows' gradients gather on them).
     Returns the statistics as tensors."""
     args = model.args
-    in_c, a_voice, v_voice, ref_c = S["in_c"], S["a_voice"], S["v_voice"], S["ref_c"]
+    score = score or S
+    in_c, a_voice, v_voice, ref_c = score["in_c"], score["a_voice"], score["v_voice"], S["ref_c"]
     ref_v, keep, inside, live = S["ref_v"], S["keep"], S["inside"], S["live"]
-    B, T = in_c.shape; device, dtype = in_c.device, in_c.dtype
+    B = in_c.shape[0]; device, dtype = in_c.device, in_c.dtype
     actuator, valve, twin = model.actuator, model.valve, repeat(model.twin, B)
     listener = listener_for(plant.config)
     for name in ("n", "centres"):                        # the ear listener's constants, on the device once (it moves
@@ -231,12 +308,13 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight):
     h = torch.zeros(B, valve.config.hidden, device=device, dtype=dtype)
     queue = [torch.zeros(B, device=device, dtype=dtype) for _ in range(plant.config.valve_delay_steps)]
     prev = torch.zeros(B, device=device, dtype=dtype)
-    song = actuator.empty_song(B, T, device, dtype) if actuator.config.prev_play else None
+    song = actuator.empty_song(B, S['ref_c'].shape[1], device, dtype) if actuator.config.prev_play else None
     if song is not None:
         song = {k: (Seq(v) if torch.is_tensor(v) and v.dim() == 2 else v) for k, v in song.items()}
     seq_c, seq_a, seq_v = Seq(in_c), Seq(a_voice), Seq(v_voice)
     w_pitch, w_air, w_pwm, last_pwm = [], [], [], [None]
     stats = {k: torch.zeros((), device=device, dtype=dtype) for k in ("play", "voice", "effort", "hit", "local_a", "local_v")}
+    T = S["ref_c"].shape[1]
 
     def close(t0, t1):
         pw, aw = torch.stack(w_pitch, 1), torch.stack(w_air, 1)
@@ -263,8 +341,8 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight):
         loss.backward(retain_graph=bool(local_weight))
         stats["play"] += lp.detach()
         if local_weight:                                # each playing organ against what IT was asked, to its own weights
-            la = (F.smooth_l1_loss(pw / 100, in_c[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum() / S["n_keep"]
-            lo = (F.binary_cross_entropy(aw.clamp(1e-5, 1 - 1e-5), S["in_v"][:, t0:t1].to(dtype), reduction="none") * i).sum() / S["n_in"]
+            la = (F.smooth_l1_loss(pw / 100, in_c.detach()[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum() / S["n_keep"]
+            lo = (F.binary_cross_entropy(aw.clamp(1e-5, 1 - 1e-5), score["in_v"][:, t0:t1].to(dtype), reduction="none") * i).sum() / S["n_in"]
             for part, l in (("actuator", la), ("valve", lo)):
                 qs = own[part]
                 if qs and l.requires_grad:
@@ -307,19 +385,41 @@ def unpack(model, S, plant, B):
     twin = repeat(model.twin, B)
     rigs = type(twin)(**{k: S.get(f"rig.{k}", v) for k, v in vars(twin).items()})
     listener = listener_for(plant.config)
-    base = listener.initial_state(B, model.dev, S["in_c"].dtype, None)
+    base = listener.initial_state(B, model.dev, S["ref_c"].dtype, None)
     first = type(base)(**{k: S.get(f"ear.{k}", v) for k, v in vars(base).items()})
     return rigs, first
 
 
 def fixed_step(model, S, plant, args, params, opt=None):
     """One step on ``S``: the play with its backward, the clip and (with ``opt``) Adam.  ``S['tape']`` is read."""
-    rigs, first = unpack(model, S, plant, S["in_c"].shape[0])
+    rigs, first = unpack(model, S, plant, S["ref_c"].shape[0])
+    score, roots = None, []
+    if "ear" in S:                                       # the upstream in the step: the score recalled with gradient,
+        made = recall_fixed(model, S)                    # the play on leaves cut from it (as Step9.play's roots)
+        score = dict(made)                               # (the soft voice a leaf itself: no node shared by the
+        for name in ("in_c", "soft"):                    # windows, so each window's graph is freed as it ends)
+            if made[name].requires_grad:                 # (check: the leaves' values from Step9's own recall, so
+                leaf = S.get("exact." + name, made[name]).detach().clone().requires_grad_(True)    # the plays are the
+                roots.append((made[name], leaf))                                                    # same to the bit)
+                score[name] = leaf
+        hard = made["in_v"].to(score["soft"].dtype)
+        score["a_voice"] = score["soft"] if model.soft_voice else hard
+        score["v_voice"] = score["soft"] if model.soft_valve else hard
     TAPE.tape, TAPE.i = S["tape"], 0
     try:
-        stats = play_fixed(model, S, rigs, first, plant, args.truncate, args.voice_weight)
+        stats = play_fixed(model, S, rigs, first, plant, args.truncate, args.voice_weight, score)
     finally:
         TAPE.tape = None
+    if score is not None:
+        roots = [(x, leaf.grad) for x, leaf in roots if leaf.grad is not None]
+        weight = float(getattr(args, "memory_weight", 0.0) or 0.0)
+        if roots:
+            torch.autograd.backward([x for x, _ in roots], [g for _, g in roots], retain_graph=bool(weight))
+        if weight:
+            lm = memory_loss(*made["organ"])
+            stats["organ"] = lm.detach()
+            floor = float(getattr(args, "memory_floor", 0.0) or 0.0)
+            (weight * (F.relu(lm - floor) if floor else lm)).backward()
     for part in model.parts:                             # as the training logs them: before the clip
         g = [q.grad for q in model.part(part) if q.grad is not None]
         if g:
@@ -331,10 +431,14 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("actuator", "valve")]
-    for name in ("memory_weight", "practice"):
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve")]
+    for name in ("practice",):
         if getattr(args, name, 0):
             bad.append("--" + name.replace("_", "-"))
+    if model.tf:
+        bad.append("the Transformer memory")
+    if getattr(args, "memory_weight", 0) and not upstream_of(model, args):
+        bad.append("--memory-weight without the memory, the key or the hold learning")
     if getattr(args, "upstream_every", 1) != 1:
         bad.append("--upstream-every")
     if model.shortcut is not None:
@@ -373,6 +477,8 @@ class Graphed:
     def __init__(self, model, S, plant, args, params, opt=None, warmup=2):
         self.model, self.S, self.params, self.opt = model, S, params, opt
         body = lambda: fixed_step(model, S, plant, args, params, opt)  # noqa: E731
+        model.recall.hidden = None                       # Step9's recall keeps its last hidden layer, and with it the
+        gc.collect()                                     # graph of a step played before on another stream
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         rates = [g["lr"] for g in opt.param_groups] if opt is not None else []
@@ -392,7 +498,8 @@ class Graphed:
                     v.zero_()
         for q in params:
             q.grad = None
-        torch.cuda.synchronize()
+        gc.collect()                                     # no graph of an earlier step left (its nodes would be on
+        torch.cuda.synchronize()                         # another stream than the capture's)
         started = time.time()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph):
@@ -412,8 +519,9 @@ def train_run(train_args, mine):
     model, args, data = build(train_args)
     dev, B, plant = args.device, args.batch, model.plant
     parts = [p for p in (args.parts or ",".join(model.parts)).split(",") if p]
-    unsupported(model, args, parts)
     params = model.parameters(parts)
+    unsupported(model, args, parts)
+    up = upstream_of(model, args)
     cuda = str(dev).startswith("cuda")
     graph = cuda and not mine.eager
     total = mine.ticks or model.lead + longest(model, data) + model.tail
@@ -445,7 +553,7 @@ def train_run(train_args, mine):
         t = time.time()
         chosen = draw(model, data, args, rng, B)
         rigs = rigs_around(model.twin, B, args.spread, gen)
-        fresh = prepare(model, chosen, rigs, gen, plant, total)
+        fresh = prepare(model, chosen, rigs, gen, plant, total, up)
         sync(dev); spent["prepare"] += time.time() - t; t = time.time()
         if graph:
             if g is None:
@@ -468,7 +576,9 @@ def train_run(train_args, mine):
         log.append({"step": step, **stats, "hit": hit, "grad": norms})
         if step % args.log_every == 0 or step == 1:
             gs = " ".join(f"{p}={norms[p]:.3g}" for p in model.parts)
-            organ = f" local {stats['local_a']:.4f}/{stats['local_v']:.4f}" if "local_a" in stats else ""
+            organ = f" organ {stats['organ']:.4f}" if "organ" in stats else ""
+            if "local_a" in stats:
+                organ += f" local {stats['local_a']:.4f}/{stats['local_v']:.4f}"
             print(f"step {step:5d} play {stats['play']:.4f} voice {stats['voice']:.4f}{organ} hit {hit:.3f} grad {gs}  "
                   f"{time.time() - started:.0f}s", flush=True)
         if step % args.eval_every == 0 or step == args.steps:
@@ -508,6 +618,12 @@ def main():
     ap.add_argument("--repeat", type=int, default=5, help="time: steps measured of each kind")
     ap.add_argument("--no-graph", action="store_true", help="on cuda: the fixed-shape step eagerly only")
     ap.add_argument("--no-reference", action="store_true", help="time: skip the reference step (it is slow)")
+    ap.add_argument("--inexact", action="store_true",
+                    help="check, with the upstream: the play on the step's own recall (it differs from Step9's by rounding, "
+                         "which the play amplifies) instead of on Step9's values")
+    ap.add_argument("--jitter", type=float, default=0.0,
+                    help="check: the fixed step's score moved by noise of this many cents (how far a rounding's difference "
+                         "in the score moves the gradient)")
     ap.add_argument("--off-by", type=float, default=0.0,
                     help="check: the fixed step's reference pitch moved by this many cents (the comparison must then differ)")
     mine = ap.parse_args(argv[:cut_at])
@@ -517,8 +633,9 @@ def main():
     mine.batch = mine.batch or 8
     model, args, data = build([*argv[cut_at + 1:], "--device", dev, "--batch", str(mine.batch)])
     parts = [p for p in (args.parts or ",".join(model.parts)).split(",") if p]
-    unsupported(model, args, parts)
     params = model.parameters(parts)
+    unsupported(model, args, parts)
+    up = upstream_of(model, args)
     plant, B = model.plant, mine.batch
     total = mine.ticks or model.lead + longest(model, data) + model.tail
     cuda = str(dev).startswith("cuda")
@@ -530,36 +647,60 @@ def main():
     if mine.mode == "check":
         chosen = draw(model, data, args, rng, B)
         state = gen.get_state()
+        captured = None
+        if cuda and not mine.no_graph:                   # the graph first: a step played before it on the default
+            rigs = rigs_around(model.twin, B, args.spread, gen)     # stream leaves nodes the capture refuses
+            S = prepare(model, chosen, rigs, gen, plant, total, up)
+            if up and not mine.inexact:
+                X = prepare(model, chosen, rigs, torch.Generator(dev).manual_seed(0), plant, total)
+                S["exact.in_c"], S["exact.soft"] = X["in_c"], X["a_voice"] if model.soft_voice else X["v_voice"]
+            g = Graphed(model, {k: v.clone() for k, v in S.items()}, plant, args, params)
+            st = {k: v.clone() for k, v in g.step(S).items()}
+            captured = (st, grads(params), g.capture_seconds)
+            gen.set_state(state)
         # the reference: Step9.play as the training calls it
         rigs = rigs_around(model.twin, B, args.spread, gen)
         for q in params:
             q.grad = None
-        pitch, ref_c, keep, *_, stats = model.play(chosen, rigs, gen, plant, train=True, truncate=args.truncate,
-                                                   voice_weight=args.voice_weight)
+        pitch, ref_c, keep, _, _, _, mem, stats = model.play(chosen, rigs, gen, plant, train=True, truncate=args.truncate,
+                                                             voice_weight=args.voice_weight)
+        if args.memory_weight:
+            lm = memory_loss(*mem)
+            stats["organ"] = float(lm)
+            (args.memory_weight * (F.relu(lm - args.memory_floor) if args.memory_floor else lm)).backward()
+        del mem
         ref = grads(params)
+        each = {part: grads(model.part(part)) for part in parts}
         hit = (((pitch - ref_c).abs() <= 25) & keep).sum().item() / max(keep.sum().item(), 1)
         print(f"reference   play {stats['play']:.6f} voice {stats['voice']:.6f} effort {stats.get('effort', 0):.6f} "
-              f"hit {hit:.4f}  ({pitch.shape[1]} ticks)", flush=True)
+              f"organ {stats.get('organ', 0):.6f} hit {hit:.4f}  ({pitch.shape[1]} ticks)", flush=True)
         # the fixed-shape step, the same random numbers
         for name, length in (("fixed, same length", pitch.shape[1]), (f"fixed, padded to {total}", total)):
             gen.set_state(state)
             rigs = rigs_around(model.twin, B, args.spread, gen)
-            S = prepare(model, chosen, rigs, gen, plant, length)
+            S = prepare(model, chosen, rigs, gen, plant, length, up)
             S["ref_c"] = S["ref_c"] + mine.off_by
+            if up and not mine.inexact:                  # the play is chaotic: a rounding's difference in the score
+                X = prepare(model, chosen, rigs, torch.Generator(dev).manual_seed(0), plant, length)    # moves the
+                S["exact.in_c"] = X["in_c"]                                                              # gradient
+                S["exact.soft"] = X["a_voice"] if model.soft_voice else X["v_voice"]
+            if mine.jitter and "in_c" in S:
+                S["in_c"] = S["in_c"] + mine.jitter * torch.randn(S["in_c"].shape, generator=torch.Generator().manual_seed(1)).to(dev)
             for q in params:
                 q.grad = None
             st = fixed_step(model, S, plant, args, params)
             print(f"{name:24s} play {float(st['play']):.6f} voice {float(st['voice']):.6f} effort {float(st['effort']):.6f} "
-                  f"hit {float(st['hit']):.4f}  gradient against the reference: {compare(ref, grads(params))}", flush=True)
-        if cuda and not mine.no_graph:
-            S = {k: v.clone() for k, v in S.items()}
-            g = Graphed(model, S, plant, args, params)
-            gen.set_state(state)
-            rigs = rigs_around(model.twin, B, args.spread, gen)
-            st = g.step(prepare(model, chosen, rigs, gen, plant, total))
+                  f"organ {float(st.get('organ', 0)):.6f} hit {float(st['hit']):.4f}  gradient against the reference: "
+                  f"{compare(ref, grads(params))}", flush=True)
+            for part in parts:
+                c = compare(each[part], grads(model.part(part)))
+                print(f"    {part:9s} cosine {c['cosine']:.9f} largest difference {c['max_diff_over_max']:.2e} "
+                      f"norms {c['norm_a']:.6g} {c['norm_b']:.6g}", flush=True)
+        if captured:
+            st, got, seconds = captured
             print(f"{'graph, padded':24s} play {float(st['play']):.6f} voice {float(st['voice']):.6f} effort {float(st['effort']):.6f} "
-                  f"hit {float(st['hit']):.4f}  gradient against the reference: {compare(ref, grads(params))}  "
-                  f"(captured in {g.capture_seconds:.1f} s)", flush=True)
+                  f"organ {float(st.get('organ', 0)):.6f} hit {float(st['hit']):.4f}  gradient against the reference: "
+                  f"{compare(ref, got)}  (captured in {seconds:.1f} s)", flush=True)
         return
 
     # time: the same number of steps of each kind, every one with new songs, rigs and noise
@@ -576,7 +717,10 @@ def main():
         chosen = draw(model, data, args, rng, B)
         rigs = rigs_around(model.twin, B, args.spread, gen)
         opt.zero_grad(set_to_none=True)
-        model.play(chosen, rigs, gen, plant, train=True, truncate=args.truncate, voice_weight=args.voice_weight)
+        *_, mem, _ = model.play(chosen, rigs, gen, plant, train=True, truncate=args.truncate, voice_weight=args.voice_weight)
+        if args.memory_weight:
+            (args.memory_weight * memory_loss(*mem)).backward()
+        del mem
         torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
 
     split = {"prepare": [], "step": []}
@@ -585,7 +729,7 @@ def main():
         sync(dev); t = time.time()
         chosen = draw(model, data, args, rng, B)
         rigs = rigs_around(model.twin, B, args.spread, gen)
-        out = prepare(model, chosen, rigs, gen, plant, total)
+        out = prepare(model, chosen, rigs, gen, plant, total, up)
         sync(dev); split["prepare"].append(time.time() - t)
         return out
 
