@@ -129,6 +129,7 @@ class Step9:
             import dataclasses
             self.actuator = NNTwinPerformer(self.eval_plant,
                                             dataclasses.replace(self.actuator.config, hidden=wide)).to(dev)
+        self.deep_zero = bool(getattr(args, "actuator_deep_zero", False))
         deep = int(getattr(args, "actuator_deep", 0) or 0)
         if deep:                                    # step11d: residual blocks (pre-LayerNorm) between the cell and the head
             h = self.actuator.config.hidden
@@ -165,6 +166,10 @@ class Step9:
             for m in modules[name].modules():
                 if m is not modules[name] and hasattr(m, "reset_parameters"):
                     m.reset_parameters(); n += 1
+            if self.deep_zero:                       # a residual block starts as the identity
+                for m in modules[name].modules():
+                    if isinstance(m, Residual):
+                        torch.nn.init.zeros_(m.body[-1].weight); torch.nn.init.zeros_(m.body[-1].bias)
             print(f"reset {name}: {n} layers drawn afresh", flush=True)
             self.start[name] = [q.detach().clone() for q in self.part(name)]
 
@@ -599,6 +604,8 @@ def main():
                     help="the actuator's recurrent width (the checkpoint's by default); another width starts from random")
     ap.add_argument("--actuator-deep", type=int, default=0,
                     help="step11d: this many residual blocks between the actuator's cell and its head (PyTorch only)")
+    ap.add_argument("--actuator-deep-zero", action="store_true",
+                    help="with --actuator-deep and --reset actuator: each block's last layer starts at zero (the identity)")
     ap.add_argument("--bound", type=int, default=0, metavar="ITERATIONS",
                     help="with --eval-only: what the instrument allows - the motor's command itself taught by the played "
                          "pitch for this many iterations a chunk (the score's pitch and voice given, heard exactly)")
