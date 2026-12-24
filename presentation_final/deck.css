@@ -435,3 +435,5 @@ h1,h2,h3,p{margin:0}
 .kh-svg{display:block;width:100%;height:auto;margin:4px 0}
 .view .v-sub{margin-top:-14px}
 .og-claim .og-core{margin-top:18px;padding-top:16px;border-top:2px solid #e8c68a;font-size:30px;font-weight:700}
+/* one statement alone on a slide, in the middle of what is left under the heading */
+.need-body{height:760px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:84px;font-weight:800;line-height:1.5}
