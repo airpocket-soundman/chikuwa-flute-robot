@@ -91,7 +91,13 @@ def measure(args):
         p8 = profiles[name]
         step8 = Step8.from_profile(p8)
         step8.max_listen = 10 ** 9
-        graph = Step8Graph(str(ROOT / "models" / name / "onnx" / "step8_run.onnx")) if do_play else None
+        if args.freqs == "even":                           # the same count and range, equally spaced (no weights change)
+            f = np.asarray(step8.memory_arrays["mem.freqs"])
+            top = float(np.ceil(f.max()))
+            step8.memory_arrays = {**step8.memory_arrays, "mem.freqs": ((np.arange(len(f)) + .5) * top / len(f)).astype(f.dtype)}
+        graph = None
+        if do_play:                                        # the graph holds its own frequencies: NumPy plays the changed ones
+            graph = step8 if args.player == "numpy" else Step8Graph(str(ROOT / "models" / name / "onnx" / "step8_run.onnx"))
         constants, twin = rig_arrays(p8["twin_runtime_path"] if "twin_runtime_path" in p8 else p8["runtime_path"])
         cfg = MemoryConfig(low=p8.get("low_cents", -10.0), high=p8.get("high_cents", 1200.0))
         for j, (x, cents) in enumerate(songs):
@@ -226,6 +232,8 @@ def main():
     ap.add_argument("--rigs", type=int, default=2, help="twin rigs per song for the plays (0: the memory alone)")
     ap.add_argument("--seed", type=int, default=5)
     ap.add_argument("--noise-bank", default="runs/step8r/noise_bank.npy")
+    ap.add_argument("--freqs", choices=("own", "even"), default="own", help="the memory's position code frequencies")
+    ap.add_argument("--player", choices=("graph", "numpy"), default="graph")
     ap.add_argument("--json", default=None)
     ap.add_argument("--table", nargs="+", default=None, help="print the table of these result files instead")
     ap.add_argument("--summary", default=None)
