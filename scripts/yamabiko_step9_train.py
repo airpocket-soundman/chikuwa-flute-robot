@@ -553,6 +553,9 @@ def main():
                     help="learning rates of parts, e.g. memory=1e-4,key=1e-4 (Adam moves every weight by about its rate "
                          "per step whatever the gradient's size: a part with large weights hardly moves at the others' rate)")
     ap.add_argument("--init", default=None, help="an earlier run's .pt to carry on from")
+    ap.add_argument("--even-freqs", action="store_true",
+                    help="the memory's position frequencies equally spaced over 0..max_hz instead of drawn at random "
+                         "(the same count; docs/memory-length.md: no cross-talk up to keys / max_hz seconds)")
     ap.add_argument("--fresh", default="", help="with --init: these parts are not taken from it (memory, key and hold are drawn afresh again) - "
                     "they stay as --reset or --actuator-hidden drew them (comma-separated)")
     ap.add_argument("--reset-lr", type=float, default=1e-3, help="the learning rate of the reset parts")
@@ -668,6 +671,11 @@ def main():
         again = [p for p in fresh if p in ("memory", "key", "hold")]
         if again:                                   # these sit inside the memory's state: drawn afresh once more after it
             model.reset(again, args.seed + 100)
+    if args.even_freqs:                             # after every load: a state kept with random ones does not undo it
+        f = model.recall.memory.freqs
+        with torch.no_grad():
+            f.copy_((torch.arange(len(f), device=f.device, dtype=f.dtype) + .5) * model.recall.memory.config.max_hz / len(f))
+        print(f"position frequencies: {len(f)} equally spaced up to {model.recall.memory.config.max_hz} Hz", flush=True)
     params = model.parameters(parts)
     if args.probe:
         gen = torch.Generator(dev).manual_seed(args.seed)

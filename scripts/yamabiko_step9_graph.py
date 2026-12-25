@@ -558,6 +558,7 @@ def train_run(train_args, mine):
         if graph:
             if g is None:
                 S = {k: v.clone() for k, v in fresh.items()}
+                torch.cuda.empty_cache()                 # what the evaluation before left cached: the graph's pool is its own
                 g = Graphed(model, S, plant, args, params, opt)
                 spent["capture"] = time.time() - t; t = time.time()
                 print(f"captured in {spent['capture']:.0f} s", flush=True)
@@ -585,6 +586,9 @@ def train_run(train_args, mine):
             t = time.time()
             s = evaluate()
             s["drift"] = model.drift()
+            if cuda:
+                torch.cuda.empty_cache()                 # the evaluation's cache is not kept beside the graph's pool
+                print(f"gpu: {torch.cuda.mem_get_info()[0] / 2 ** 30:.1f} GB free of {torch.cuda.mem_get_info()[1] / 2 ** 30:.1f}", flush=True)
             spent["eval"] += time.time() - t
             history.append({"step": step, **s})
             print(f"eval {step}: {s}  {time.time() - started:.0f}s", flush=True)
