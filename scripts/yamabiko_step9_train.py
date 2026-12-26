@@ -273,6 +273,44 @@ class Step9:
             m.update({f"p_{n}": q for n, q in self.paths.p.items()})
         return m
 
+    def actuator_width(self, live, woken=None, seed=0):
+        """step12 (G2): the actuator's width as the number of its living units.  A unit whose incoming and outgoing
+        weights are all zero stays at zero and gets no gradient (the cell's and the layers' units are zero at zero
+        input), so a width-256 actuator with ``live`` units alive is one of that width.  ``woken`` None: the units
+        from ``live`` on are put to zero (after --reset).  ``woken`` = the width before: the units woken..live get
+        incoming weights drawn afresh (uniform +-1/sqrt(live), as PyTorch draws them) and outgoing weights of zero -
+        the play is the same as before to the last digit, and the new units learn from the first step."""
+        a = self.actuator; h = a.config.hidden; g = torch.Generator().manual_seed(seed)
+        inp, cell, h0, h1 = a.inp, a.cell, a.head[-3], a.head[-1]
+        with torch.no_grad():
+            if woken is not None:
+                new = slice(woken, live)
+                def draw(*shape):
+                    return ((torch.rand(*shape, generator=g) * 2 - 1) / live ** .5).to(inp.weight)
+                inp.weight[new] = draw(live - woken, inp.weight.shape[1]); inp.bias[new] = draw(live - woken)
+                for k in range(3):                      # the cell's three gates
+                    rows = slice(k * h + woken, k * h + live)
+                    for w in (cell.weight_ih, cell.weight_hh):
+                        w[rows, :live] = draw(live - woken, live)
+                        w[k * h:k * h + woken, new] = 0.0
+                    cell.bias_ih[rows] = draw(live - woken); cell.bias_hh[rows] = draw(live - woken)
+                h0.weight[new, :live] = draw(live - woken, live); h0.bias[new] = draw(live - woken)
+                h0.weight[:woken, new] = 0.0
+                h1.weight[:, new] = 0.0
+            dead = slice(live, h)
+            inp.weight[dead] = 0.0; inp.bias[dead] = 0.0
+            for k in range(3):
+                rows = slice(k * h + live, (k + 1) * h)
+                for w in (cell.weight_ih, cell.weight_hh):
+                    w[rows] = 0.0; w[:, dead] = 0.0
+                cell.bias_ih[rows] = 0.0; cell.bias_hh[rows] = 0.0
+            h0.weight[dead] = 0.0; h0.weight[:, dead] = 0.0; h0.bias[dead] = 0.0
+            h1.weight[:, dead] = 0.0
+            for m in ([self.free] if self.free is not None else []) + (list(self.paths.p.values()) if self.paths is not None else []):
+                if hasattr(m, "a") and m.a.weight.shape[0] == h:        # the paths' receivers in the actuator
+                    m.a.weight[dead] = 0.0
+        print(f"actuator: {live} of {h} units alive" + (f" ({woken}..{live} woken, outgoing weights zero)" if woken is not None else ""), flush=True)
+
     def reset(self, names, seed):
         """Research B: the parts named back to their state before any learning (every layer drawn afresh as
         PyTorch initialises it), the rest as they are; ``drift`` is then measured from the reset weights."""
@@ -771,6 +809,10 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--actuator-live", type=int, default=0, help="step12 (G2): only this many of the actuator's units alive "
+                    "(the rest at zero: they stay there), set after --reset and --init")
+    ap.add_argument("--actuator-woken", type=int, default=-1, help="with --actuator-live: the width before - the units from it "
+                    "up to --actuator-live are woken (incoming weights afresh, outgoing zero: the play unchanged)")
     ap.add_argument("--actuator-hidden", type=int, default=0,
                     help="the actuator's recurrent width (the checkpoint's by default); another width starts from random")
     ap.add_argument("--actuator-deep", type=int, default=0,
@@ -840,6 +882,8 @@ def main():
         again = [p for p in fresh if p in ("memory", "key", "hold")]
         if again:                                   # these sit inside the memory's state: drawn afresh once more after it
             model.reset(again, args.seed + 100)
+    if args.actuator_live:
+        model.actuator_width(args.actuator_live, args.actuator_woken if args.actuator_woken >= 0 else None, args.seed + 300)
     if args.even_freqs:                             # after every load: a state kept with random ones does not undo it
         f = model.recall.memory.freqs
         with torch.no_grad():
