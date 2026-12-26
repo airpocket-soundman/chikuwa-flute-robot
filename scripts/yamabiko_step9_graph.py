@@ -180,7 +180,8 @@ def recall_fixed(model, S):
     ear, mask = S["ear"], S["mask"]
     W, G = memory.write(ear, mask)
     r = torch.einsum("bvk,tk->btv", W, memory.code(S["steps"]))
-    out = memory.dec(torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))
+    hidden = memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))
+    out = memory.dec[-1](hidden)
     raw, vlog = train_e2e.RAW_MID + train_e2e.RAW_HALF * out[..., 0], out[..., 1]
     p = torch.sigmoid(vlog)
     cents = torch.clamp(recall.held(raw, p) + keys(recall, raw, p, mask)[:, None], recall.low, recall.high)
@@ -189,8 +190,12 @@ def recall_fixed(model, S):
     in_v = (in_p >= .5) & inside
     in_s = in_p * inside
     dtype = in_c.dtype
-    return {"in_c": in_c, "in_p": in_p, "in_v": in_v, "soft": in_s, "a_voice": in_s if model.soft_voice else in_v.to(dtype),
+    made = {"in_c": in_c, "in_p": in_p, "in_v": in_v, "soft": in_s, "a_voice": in_s if model.soft_voice else in_v.to(dtype),
             "v_voice": in_s if model.soft_valve else in_v.to(dtype), "organ": (cents, vlog, S["target"], S["voice"], mask)}
+    if model.free is not None and not getattr(model, "free_closed", False):     # step11h: the free signals laid out
+        sig = model.free.signals(hidden)
+        made["free"] = sig.gather(1, S["lay"][..., None].expand(-1, -1, sig.shape[2])) * inside[..., None]
+    return made
 
 
 def upstream_of(model, args):
@@ -312,6 +317,7 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
     if song is not None:
         song = {k: (Seq(v) if torch.is_tensor(v) and v.dim() == 2 else v) for k, v in song.items()}
     seq_c, seq_a, seq_v = Seq(in_c), Seq(a_voice), Seq(v_voice)
+    fr = score.get("free")
     w_pitch, w_air, w_pwm, last_pwm = [], [], [], [None]
     stats = {k: torch.zeros((), device=device, dtype=dtype) for k in ("play", "voice", "effort", "hit", "local_a", "local_v")}
     T = S["ref_c"].shape[1]
@@ -361,10 +367,20 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
             fast, pwm, h, prev, heard, valid = (x.detach() for x in (fast, pwm, h, prev, heard, valid))
             queue = [x.detach() for x in queue]
         xa = actuator.features(seq_c, seq_a, t, heard, valid, pwm, estimate, twin, song)
-        pwm, fast = actuator.act(xa, fast)
+        if fr is not None:                               # as Step9.play: the free signals before the tanh
+            da, dv = model.free(fr[:, t], fr[:, min(t + train.AHEAD, T - 1)])
+            fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
+            pwm = torch.tanh(actuator.head(fast)[:, 0])
+        else:
+            pwm, fast = actuator.act(xa, fast)
         if effort_weight:
             w_pwm.append(pwm)
-        p_open, h = valve.step(valve.features(seq_c, seq_v, t, heard, valid, pwm, estimate, prev), h)
+        xv = valve.features(seq_c, seq_v, t, heard, valid, pwm, estimate, prev)
+        if fr is not None:
+            h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
+            p_open = torch.sigmoid(valve.out(h)[:, 0])
+        else:
+            p_open, h = valve.step(xv, h)
         prev = p_open
         emit, air_sum = 0.0, 0.0
         for _ in range(model.k):
@@ -397,8 +413,8 @@ def fixed_step(model, S, plant, args, params, opt=None):
     if "ear" in S:                                       # the upstream in the step: the score recalled with gradient,
         made = recall_fixed(model, S)                    # the play on leaves cut from it (as Step9.play's roots)
         score = dict(made)                               # (the soft voice a leaf itself: no node shared by the
-        for name in ("in_c", "soft"):                    # windows, so each window's graph is freed as it ends)
-            if made[name].requires_grad:                 # (check: the leaves' values from Step9's own recall, so
+        for name in ("in_c", "soft", "free"):            # windows, so each window's graph is freed as it ends)
+            if name in made and made[name].requires_grad:                 # (check: the leaves' values from Step9's own recall, so
                 leaf = S.get("exact." + name, made[name]).detach().clone().requires_grad_(True)    # the plays are the
                 roots.append((made[name], leaf))                                                    # same to the bit)
                 score[name] = leaf
@@ -431,7 +447,9 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve")]
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free")]
+    if model.free is not None and not upstream_of(model, args):
+        bad.append("--free without the memory, the key or the hold learning")
     for name in ("practice",):
         if getattr(args, name, 0):
             bad.append("--" + name.replace("_", "-"))

@@ -94,6 +94,31 @@ class Shortcut(torch.nn.Module):
         return self.a(z), self.v(z)
 
 
+class Free(torch.nn.Module):
+    """step11h's free signals: beside the fixed numbers the memory hands over (pitch, voice), ``n`` signals with no
+    meaning given - a new output layer on the memory's decoder's last hidden layer (small random weights, tanh),
+    read by the actuator and the valve at this instant and ``AHEAD`` ticks on through new input weights that start
+    at zero, added before the tanh of the reader's input layer.  At the start the model is the one without them
+    (the readers' weights are zero) and the readers get a gradient at the first step (the sender is not zero)."""
+
+    def __init__(self, hidden, n, actuator, valve, seed):
+        super().__init__()
+        kept = torch.random.get_rng_state()          # its own draw: the other parts' draws stay as without it
+        torch.manual_seed(seed)
+        self.send = torch.nn.Linear(hidden, n)
+        torch.random.set_rng_state(kept)
+        self.a = torch.nn.Linear(2 * n, actuator, bias=False)
+        self.v = torch.nn.Linear(2 * n, valve, bias=False)
+        torch.nn.init.zeros_(self.a.weight); torch.nn.init.zeros_(self.v.weight)
+
+    def signals(self, hidden):
+        return torch.tanh(self.send(hidden))
+
+    def forward(self, now, ahead):
+        z = torch.cat([now, ahead], 1)
+        return self.a(z), self.v(z)
+
+
 class Step9:
     def __init__(self, args, dev):
         self.dev, self.args = dev, args
@@ -146,7 +171,11 @@ class Step9:
             from yamabiko_memory_train import load_ear
             self.shortcut = Shortcut(memory.config.d if self.tf else memory.config.hidden, load_ear(args.ear, dev).config.hidden,
                                      self.actuator.config.hidden, self.valve.config.hidden).to(dev)
-        self.parts = PARTS + (("shortcut",) if self.shortcut is not None else ())
+        self.free = None
+        if int(getattr(args, "free", 0) or 0):          # step11h (not with the Transformer memory or --shortcut)
+            self.free = Free(memory.config.hidden, int(args.free), self.actuator.config.hidden,
+                             self.valve.config.hidden, args.seed + 200).to(dev)
+        self.parts = PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
 
     def modules(self):
@@ -154,6 +183,8 @@ class Step9:
              "actuator": self.actuator, "valve": self.valve}
         if self.shortcut is not None:
             m["shortcut"] = self.shortcut
+        if self.free is not None:
+            m["free"] = self.free
         return m
 
     def reset(self, names, seed):
@@ -229,6 +260,12 @@ class Step9:
                 p = sung.to(p.dtype)
         in_c, inside = laid_out(cents, n, self.lead, self.tail)
         in_p, _ = laid_out(p, n, self.lead, self.tail)
+        fr = None                                       # step11h: the free signals in the actuator's time
+        if self.free is not None and not getattr(self, "free_closed", False):
+            T_ = in_c.shape[1]
+            at = (torch.arange(T_, device=in_c.device)[None] - self.lead).clamp(min=0)
+            at = torch.minimum(at.expand(len(n), -1), n[:, None] - 1)
+            fr = self.free.signals(self.recall.hidden)[torch.arange(len(n), device=in_c.device)[:, None], at] * inside[..., None]
         roots = []                                      # train: the windows' gradients gathered where the score
         if train and self.shortcut is None:             # enters the play, and sent back through the memory, the key
             for x in (in_c, in_p):                      # and the hold once at the end (the same sum as a backward
@@ -238,6 +275,9 @@ class Step9:
                 in_c = roots[0][1]
             if roots and roots[-1][0] is in_p:
                 in_p = roots[-1][1]
+            if fr is not None and fr.requires_grad:
+                roots.append((fr, fr.detach().requires_grad_(True)))
+                fr = roots[-1][1]
         in_v = (in_p >= .5) & inside
         in_s = in_p * inside
         ref_c, _ = laid_out(target, n, self.lead, self.tail)
@@ -352,7 +392,18 @@ class Step9:
                 if sc is not None:
                     code = code.detach()
             xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
-            if sc is None:
+            if sc is None and fr is not None:           # as act and step, the free signals added before the tanh
+                da, dv = self.free(fr[:, t], fr[:, min(t + AHEAD, T - 1)])
+                fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
+                pwm = torch.tanh(actuator.head(fast)[:, 0])
+                if played is not None:
+                    played.append(pwm.detach())
+                if effort_weight and train:
+                    w_pwm.append(pwm)
+                xv = valve.features(in_c, v_voice, t, heard, valid, pwm, estimate, prev)
+                h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
+                p_open = torch.sigmoid(valve.out(h)[:, 0])
+            elif sc is None:
                 pwm, fast = actuator.act(xa, fast)
                 if command is not None:                 # --bound: the motor's command given tick by tick
                     pwm = torch.tanh(command[:, t])
@@ -500,7 +551,9 @@ class Step9:
                 "actuator": {k: v.detach().clone() for k, v in self.actuator.state_dict().items()},
                 "valve": {k: v.detach().clone() for k, v in self.valve.state_dict().items()},
                 **({} if self.shortcut is None else
-                   {"shortcut": {k: v.detach().clone() for k, v in self.shortcut.state_dict().items()}})}
+                   {"shortcut": {k: v.detach().clone() for k, v in self.shortcut.state_dict().items()}}),
+                **({} if self.free is None else
+                   {"free": {k: v.detach().clone() for k, v in self.free.state_dict().items()}})}
 
     def load(self, st, skip=()):
         self.recall.load_state_dict(st["memory"])
@@ -510,6 +563,8 @@ class Step9:
             self.valve.load_state_dict(st["valve"])
         if self.shortcut is not None and "shortcut" in st:
             self.shortcut.load_state_dict(st["shortcut"])
+        if self.free is not None and "free" in st:
+            self.free.load_state_dict(st["free"])
 
 
 def export_step(model, name, base, title):
@@ -585,6 +640,11 @@ def main():
     ap.add_argument("--shortcut", action="store_true",
                     help="the actuator and the valve also read the memory's decoder's hidden layer and the ear's code "
                          "of what is heard (zero at the start; the part 'shortcut'; PyTorch only, not exported yet)")
+    ap.add_argument("--free", type=int, default=0, metavar="N",
+                    help="step11h: N free signals from the memory's decoder to the actuator and the valve beside the "
+                         "fixed numbers (the readers' weights start at zero, the sender's small and random; the part "
+                         "'free'; PyTorch only, not exported yet)")
+    ap.add_argument("--free-closed", action="store_true", help="with --free: the signals not read (the closing test)")
     ap.add_argument("--rest-weight", type=float, default=0.0,
                     help="the voice loss counts the silent instants of short rests this much more")
     ap.add_argument("--rest-ticks", type=int, default=4, help="a short rest's instant: a note within this many ticks on both sides")
@@ -638,6 +698,7 @@ def main():
     started = time.time()
     model = Step9(args, dev)
     model.practice = args.practice
+    model.free_closed = args.free_closed
     if not model.profile.get("soft_hearing"):
         raise SystemExit(f"{args.base} does not hear with the ear's probability (soft_hearing): step9 starts from step8r4")
     cache = pathlib.Path(args.data)
@@ -737,7 +798,7 @@ def main():
         out = pathlib.Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
         out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         if args.export:                             # a kept state, scored and then made playable, without
-            if model.shortcut is not None or model.tf:      # training it one step further (2026-12-17)
+            if model.shortcut is not None or model.tf or model.free is not None:      # training it one step further (2026-12-17)
                 print("not exported: the shortcuts and the Transformer memory are in PyTorch only", flush=True)
             else:
                 title = args.title or f"{args.export}: {args.init or args.base} を採点して書き出し"
@@ -824,7 +885,7 @@ def main():
     torch.save({"state": best_state, "report": report}, str(out) + ".pt")
     out.with_suffix(".json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"kept step {best['step']}: {best}", flush=True)
-    if args.export and (model.shortcut is not None or model.tf):
+    if args.export and (model.shortcut is not None or model.tf or model.free is not None):
         print("not exported: the shortcuts and the Transformer memory are in PyTorch only", flush=True)
     elif args.export:
         title = args.title or f"{args.export}: {args.base} を E2E で追加学習（{args.parts}、{out.name}）"
