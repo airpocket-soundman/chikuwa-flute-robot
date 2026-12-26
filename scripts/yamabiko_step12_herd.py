@@ -89,7 +89,7 @@ class Herd:
         self.members, self.K = members, len(members)
         self.layers = []
         self.model = copy.copy(members[0])
-        for root in ("recall", "actuator", "valve", "free"):
+        for root in ("recall", "actuator", "valve", "free", "paths"):
             if getattr(members[0], root, None) is None:
                 continue
             roots = [getattr(m, root) for m in members]
@@ -129,7 +129,15 @@ class Herd:
         for own in self.own:
             g = [q.grad for q in own if q.grad is not None]
             out.append(torch.sqrt(sum((x.float() ** 2).sum() for x in g)) if g else torch.zeros(()))
-        return {"m.grad": torch.stack([x.to(out[0].device) for x in out])}
+        stats = {"m.grad": torch.stack([x.to(out[0].device) for x in out])}
+        for part in self.members[0].parts:               # the added paths' own gradients (before the clip): the demand
+            if part == "free" or part.startswith("p_"):
+                each = []
+                for m in self.members:
+                    g = [q.grad for q in m.part(part) if q.grad is not None]
+                    each.append(torch.sqrt(sum((x.float() ** 2).sum() for x in g)) if g else torch.zeros((), device=out[0].device))
+                stats["g." + part] = torch.stack(each)
+        return stats
 
 
 def laid_out_k(S, K):
@@ -270,10 +278,11 @@ def main():
         else:
             opt.zero_grad(set_to_none=True)
             stats = G.fixed_step(hm, S, plant, args, params, opt)
-        each = {k: [float(x) for x in stats[k]] for k in ("m.play", "m.hit", "m.grad")}
+        each = {k: [float(x) for x in v] for k, v in stats.items() if k.startswith(("m.", "g."))}
         spent["step"] += time.time() - t
         for i in range(K):
-            logs[i].append({"step": step, "play": each["m.play"][i], "hit": each["m.hit"][i], "grad": each["m.grad"][i]})
+            logs[i].append({"step": step, "play": each["m.play"][i], "hit": each["m.hit"][i], "grad": each["m.grad"][i],
+                            "paths": {k[2:]: v[i] for k, v in each.items() if k.startswith("g.")}})
         if step % args.log_every == 0 or step == 1:
             print(f"step {step:5d} play {' '.join(f'{x:.4f}' for x in each['m.play'])}  hit {' '.join(f'{x:.3f}' for x in each['m.hit'])}  "
                   f"organ {float(stats.get('organ', 0)):.4f}  {time.time() - started:.0f}s", flush=True)
@@ -282,6 +291,8 @@ def main():
             for i, m in enumerate(members):
                 s = evaluate(m)
                 s["drift"] = m.drift()
+                s["size"] = {p: float(torch.sqrt(sum((q.detach() ** 2).sum() for q in m.part(p))))     # how far a path has opened
+                             for p in m.parts if p.startswith("p_")}
                 history[i].append({"step": step, **s})
                 print(f"member {i} ({spec[i]['name']}) eval {step}: {s}  {time.time() - started:.0f}s", flush=True)
                 save(i, {"step": step, **s})

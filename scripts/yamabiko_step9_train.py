@@ -119,6 +119,82 @@ class Free(torch.nn.Module):
         return self.a(z), self.v(z)
 
 
+class Paths(torch.nn.Module):
+    """step12's candidate paths: more ways for what one organ has to reach another, each through new weights that
+    start at zero (the model is the one without them until the learning opens one), each a part of its own
+    (``p_<name>``: its own rate, its own gradient norm, its own closing test).
+
+    ear    the ear's code of the frame just heard -> the actuator and the valve (before their input layers' tanh)
+    ahead  the score 8 and 16 ticks on (pitch against now's, voice) -> the actuator and the valve
+    cross  the valve's state -> the actuator, the actuator's state -> the valve (the tick before's)
+    drift  the heard pitch's error against the score, summed slowly (about 0.2 s and 2 s) -> the actuator and the valve
+    key    the memory's decoder's hidden layer, averaged over the song listened -> cents added to the whole score
+    """
+    NAMES = ("ear", "ahead", "cross", "drift", "key")
+
+    def __init__(self, names, memory, code, actuator, valve, normalize):
+        super().__init__()
+        self.normalize = [normalize]
+        self.closed = set()
+
+        def zero(d, out):
+            layer = torch.nn.Linear(d, out, bias=False)
+            torch.nn.init.zeros_(layer.weight)
+            return layer
+
+        made = {}
+        for name in names:
+            if name not in self.NAMES:
+                raise SystemExit(f"--paths: {name} is not one of {self.NAMES}")
+            if name == "key":
+                made[name] = torch.nn.ModuleDict({"k": zero(memory, 1)})
+            elif name == "cross":
+                made[name] = torch.nn.ModuleDict({"a": zero(valve, actuator), "v": zero(actuator, valve)})
+            else:
+                d = code if name == "ear" else 4
+                made[name] = torch.nn.ModuleDict({"a": zero(d, actuator), "v": zero(d, valve)})
+        self.p = torch.nn.ModuleDict(made)
+
+    def on(self, name):
+        return name in self.p and name not in self.closed
+
+    def any_tick(self):
+        return any(self.on(n) for n in ("ear", "ahead", "cross", "drift"))
+
+    def begin(self, B, device, dtype):
+        return {"sum": torch.zeros(B, 4, device=device, dtype=dtype)}
+
+    @staticmethod
+    def cut(ps):
+        return {k: v.detach() for k, v in ps.items()}
+
+    def key(self, hidden, mask):
+        """(B,) cents added to the whole song's score."""
+        pool = (hidden * mask[..., None]).sum(1) / mask.sum(1, keepdim=True).clamp_min(1)
+        return 5.0 * self.p["key"]["k"](pool)[:, 0]     # (5 cents a unit: Adam moves each of the 256 weights by its rate a
+                                                        # step, and at 100 the whole song was 20 cents off after two steps)
+
+    def tick(self, t, T, c, v, heard, valid, fast, h, code, ps):
+        """What the paths add before the tanh of the actuator's and the valve's input layers at tick ``t``."""
+        da, dv = [], []
+        if self.on("ear") and code is not None:
+            z = F.layer_norm(code, code.shape[-1:])
+            da.append(self.p["ear"]["a"](z)); dv.append(self.p["ear"]["v"](z))
+        if self.on("ahead"):
+            t8, t16 = min(t + 8, T - 1), min(t + 16, T - 1)
+            z = torch.stack([(c[:, t8] - c[:, t]) / 1200.0, (c[:, t16] - c[:, t]) / 1200.0, v[:, t8], v[:, t16]], 1)
+            da.append(self.p["ahead"]["a"](z)); dv.append(self.p["ahead"]["v"](z))
+        if self.on("cross"):
+            da.append(self.p["cross"]["a"](h)); dv.append(self.p["cross"]["v"](fast))
+        if self.on("drift"):
+            e = (self.normalize[0](heard) - self.normalize[0](c[:, t])) * valid
+            i = ps["sum"]
+            i = torch.stack([.9 * i[:, 0] + .1 * e, .99 * i[:, 1] + .01 * e, .9 * i[:, 2] + .1 * valid, .99 * i[:, 3] + .01 * valid], 1)
+            ps["sum"] = i
+            da.append(self.p["drift"]["a"](i)); dv.append(self.p["drift"]["v"](i))
+        return (sum(da) if da else None), (sum(dv) if dv else None)
+
+
 class Step9:
     def __init__(self, args, dev):
         self.dev, self.args = dev, args
@@ -175,7 +251,15 @@ class Step9:
         if int(getattr(args, "free", 0) or 0):          # step11h (not with the Transformer memory or --shortcut)
             self.free = Free(memory.config.hidden, int(args.free), self.actuator.config.hidden,
                              self.valve.config.hidden, args.seed + 200).to(dev)
-        self.parts = PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
+        self.paths = None
+        names = [n for n in (getattr(args, "paths", "") or "").split(",") if n]
+        if names:                                       # step12 (not with the Transformer memory or --shortcut)
+            ear = getattr(listener_for(self.plant.config), "ear", None)
+            self.paths = Paths(names, memory.config.hidden, ear.config.hidden if ear is not None else 1,
+                               self.actuator.config.hidden, self.valve.config.hidden, self.eval_plant.config.normalize).to(dev)
+            self.paths.closed = {n for n in (getattr(args, "paths_closed", "") or "").split(",") if n}
+        self.parts = (PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
+                      + tuple(f"p_{n}" for n in names))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
 
     def modules(self):
@@ -185,6 +269,8 @@ class Step9:
             m["shortcut"] = self.shortcut
         if self.free is not None:
             m["free"] = self.free
+        if self.paths is not None:
+            m.update({f"p_{n}": q for n, q in self.paths.p.items()})
         return m
 
     def reset(self, names, seed):
@@ -246,6 +332,10 @@ class Step9:
         ear, target, voice, mask = make_batch(items, self.dev)
         n = mask.sum(1).long()
         cents, p, raw, vlog = self.recall(ear, mask)
+        asked = cents                                   # what the memory's own loss reads: the score before step12's key path
+        px = self.paths
+        if px is not None and px.on("key"):
+            cents = torch.clamp(cents + px.key(self.recall.hidden, mask)[:, None], self.recall.low, self.recall.high)
         truth = getattr(self, "truth", ())              # --truth: parts' outputs swapped for the score (evaluation)
         if truth:
             sung = (voice > .5) & mask.bool()
@@ -382,6 +472,9 @@ class Step9:
             w_pitch.clear(); w_air.clear(); w_pwm.clear()
 
         command, played = getattr(self, "command", None), getattr(self, "played", None)
+        ticking = px is not None and px.any_tick() and sc is None
+        ps = px.begin(B, device, dtype) if ticking else None
+        ear_code = None
         t0 = 0
         for t in range(T):
             if truncate and t and t % truncate == 0:
@@ -391,9 +484,15 @@ class Step9:
                 queue = [x.detach() for x in queue]
                 if sc is not None:
                     code = code.detach()
+                if ticking:
+                    ps = px.cut(ps)
+                    ear_code = None if ear_code is None else ear_code.detach()
             xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
-            if sc is None and fr is not None:           # as act and step, the free signals added before the tanh
-                da, dv = self.free(fr[:, t], fr[:, min(t + AHEAD, T - 1)])
+            if sc is None and (fr is not None or ticking):      # as act and step, the free signals and step12's paths
+                da, dv = self.free(fr[:, t], fr[:, min(t + AHEAD, T - 1)]) if fr is not None else (0.0, 0.0)   # added
+                if ticking:                                                                                      # before
+                    pa, pv = px.tick(t, T, in_c, a_voice.to(dtype), heard, valid, fast, h, ear_code, ps)         # the tanh
+                    da, dv = (da if pa is None else da + pa), (dv if pv is None else dv + pv)
                 fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
                 pwm = torch.tanh(actuator.head(fast)[:, 0])
                 if played is not None:
@@ -436,6 +535,8 @@ class Step9:
                 valid = valid.to(dtype)
                 if sc is not None:
                     code = listener.code.to(dtype) if self.args.hearing_grad else listener.code.detach().to(dtype)
+                if ticking and px.on("ear"):
+                    ear_code = listener.code.to(dtype) if self.args.hearing_grad else listener.code.detach().to(dtype)
                 emit = emit + emitted
             w_pitch.append(emit / self.k); w_air.append(air_sum / self.k)
             if keeping:
@@ -450,7 +551,7 @@ class Step9:
         if roots:
             torch.autograd.backward([x for x, _ in roots], [g for _, g in roots], retain_graph=True)
         return (torch.cat(pitch_all, 1), ref_c, keep, torch.cat(air_all, 1), ref_v, inside,
-                (cents, vlog, target, voice, mask), stats)
+                (asked, vlog, target, voice, mask), stats)
 
     def bound(self, items, spread, chunk, truncate, iters, lr):
         """What the instrument allows: for every chunk of ``score``'s songs on ``score``'s rigs, the motor's command
@@ -553,7 +654,9 @@ class Step9:
                 **({} if self.shortcut is None else
                    {"shortcut": {k: v.detach().clone() for k, v in self.shortcut.state_dict().items()}}),
                 **({} if self.free is None else
-                   {"free": {k: v.detach().clone() for k, v in self.free.state_dict().items()}})}
+                   {"free": {k: v.detach().clone() for k, v in self.free.state_dict().items()}}),
+                **({} if self.paths is None else
+                   {"paths": {k: v.detach().clone() for k, v in self.paths.state_dict().items()}})}
 
     def load(self, st, skip=()):
         self.recall.load_state_dict(st["memory"])
@@ -565,6 +668,8 @@ class Step9:
             self.shortcut.load_state_dict(st["shortcut"])
         if self.free is not None and "free" in st:
             self.free.load_state_dict(st["free"])
+        if self.paths is not None and "paths" in st:    # the paths the state has; the others stay at zero
+            self.paths.load_state_dict(st["paths"], strict=False)
 
 
 def export_step(model, name, base, title):
@@ -645,6 +750,9 @@ def main():
                          "fixed numbers (the readers' weights start at zero, the sender's small and random; the part "
                          "'free'; PyTorch only, not exported yet)")
     ap.add_argument("--free-closed", action="store_true", help="with --free: the signals not read (the closing test)")
+    ap.add_argument("--paths", default="", help="step12: candidate paths, comma-separated out of ear, ahead, cross, drift, key "
+                                                "(new weights from zero; each a part p_<name>)")
+    ap.add_argument("--paths-closed", default="", help="with --paths: these paths not used (the closing test)")
     ap.add_argument("--rest-weight", type=float, default=0.0,
                     help="the voice loss counts the silent instants of short rests this much more")
     ap.add_argument("--rest-ticks", type=int, default=4, help="a short rest's instant: a note within this many ticks on both sides")

@@ -322,13 +322,16 @@ def recall_fixed(model, S):
     raw, vlog = train_e2e.RAW_MID + train_e2e.RAW_HALF * out[..., 0], out[..., 1]
     p = torch.sigmoid(vlog)
     cents = torch.clamp(recall.held(raw, p) + keys(recall, raw, p, mask)[:, None], recall.low, recall.high)
+    asked = cents                                        # the memory's own loss reads the score before step12's key path
+    if model.paths is not None and model.paths.on("key"):
+        cents = torch.clamp(cents + model.paths.key(hidden, mask)[:, None], recall.low, recall.high)
     inside = S["inside"]
     in_c, in_p = cents.gather(1, S["lay"]), p.gather(1, S["lay"])
     in_v = (in_p >= .5) & inside
     in_s = in_p * inside
     dtype = in_c.dtype
     made = {"in_c": in_c, "in_p": in_p, "in_v": in_v, "soft": in_s, "a_voice": in_s if model.soft_voice else in_v.to(dtype),
-            "v_voice": in_s if model.soft_valve else in_v.to(dtype), "organ": (cents, vlog, S["target"], S["voice"], mask)}
+            "v_voice": in_s if model.soft_valve else in_v.to(dtype), "organ": (asked, vlog, S["target"], S["voice"], mask)}
     if model.free is not None and not getattr(model, "free_closed", False):     # step11h: the free signals laid out
         sig = model.free.signals(hidden)
         made["free"] = sig.gather(1, S["lay"][..., None].expand(-1, -1, sig.shape[2])) * inside[..., None]
@@ -464,6 +467,10 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
         song = {k: (Seq(v) if torch.is_tensor(v) and v.dim() == 2 else v) for k, v in song.items()}
     seq_c, seq_a, seq_v = Seq(in_c), Seq(a_voice), Seq(v_voice)
     fr = score.get("free")
+    px = model.paths
+    ticking = px is not None and px.any_tick()
+    ps = px.begin(B, device, dtype) if ticking else None
+    ear_code = None
     w_pitch, w_air, w_pwm, last_pwm = [], [], [], [None]
     stats = {k: torch.zeros((), device=device, dtype=dtype) for k in ("play", "voice", "effort", "hit", "local_a", "local_v")}
     if herd:                                             # every member's own play and hit (its rows of the batch)
@@ -524,9 +531,16 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
             state, estimate, heard_state = cut(state), cut(estimate), cut(heard_state)
             fast, pwm, h, prev, heard, valid = (x.detach() for x in (fast, pwm, h, prev, heard, valid))
             queue = [x.detach() for x in queue]
+            if ticking:
+                ps = px.cut(ps)
+                ear_code = None if ear_code is None else ear_code.detach()
         xa = actuator.features(seq_c, seq_a, t, heard, valid, pwm, estimate, twin, song)
-        if fr is not None:                               # as Step9.play: the free signals before the tanh
-            da, dv = model.free(fr[:, t], fr[:, min(t + train.AHEAD, T - 1)])
+        extra = fr is not None or ticking
+        if extra:                                        # as Step9.play: the free signals and step12's paths before the tanh
+            da, dv = model.free(fr[:, t], fr[:, min(t + train.AHEAD, T - 1)]) if fr is not None else (0.0, 0.0)
+            if ticking:
+                pa, pv = px.tick(t, T, in_c, a_voice, heard, valid, fast, h, ear_code, ps)
+                da, dv = (da if pa is None else da + pa), (dv if pv is None else dv + pv)
             fast = actuator.cell(torch.tanh(actuator.inp(xa) + da), fast)
             pwm = torch.tanh(actuator.head(fast)[:, 0])
         else:
@@ -534,7 +548,7 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
         if effort_weight:
             w_pwm.append(pwm)
         xv = valve.features(seq_c, seq_v, t, heard, valid, pwm, estimate, prev)
-        if fr is not None:
+        if extra:
             h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
             p_open = torch.sigmoid(valve.out(h)[:, 0])
         else:
@@ -549,6 +563,8 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
             heard, valid, heard_state = listener.step(emitted, sounding, rigs, heard_state, None)
             valid = valid.to(dtype)
             emit = emit + emitted
+            if ticking and px.on("ear"):
+                ear_code = listener.code.to(dtype) if args.hearing_grad else listener.code.detach().to(dtype)
         w_pitch.append(emit / model.k); w_air.append(air_sum / model.k)
     close(t0, T)
     return stats
@@ -616,7 +632,7 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free")]
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free") and not p.startswith("p_")]
     if model.free is not None and not upstream_of(model, args):
         bad.append("--free without the memory, the key or the hold learning")
     for name in ("practice",):
