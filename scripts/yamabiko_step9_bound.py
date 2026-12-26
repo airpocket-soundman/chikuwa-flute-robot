@@ -88,7 +88,7 @@ def rig_oddness(rigs, twin):
     """How far a rig is from the twin: the largest relative difference of its motor's numbers."""
     d = [(getattr(rigs, n) / getattr(twin, n).to(getattr(rigs, n).device) - 1).abs() for n in SCALED
          if getattr(rigs, n) is not None]
-    return torch.stack(d, 1).max(1).values.tolist()
+    return torch.nan_to_num(torch.stack(d, 1), 0.0, 0.0, 0.0).max(1).values.tolist()    # (a field at 0 in the twin: no ratio)
 
 
 def simulate(plant, rigs, pos0, c, k, cpu_step=None):

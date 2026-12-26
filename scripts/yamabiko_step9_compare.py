@@ -49,6 +49,8 @@ def main():
     report = {"models": {}, "pairs": {}, "bound": {}, "splits": {s: {k: float(np.median(col(bound, s, k))) for k in ("notes_s", "rig")}
                                                                for s in SETS}}
     for name, pick in picks.items():
+        if pick is not None and not all(pick[s].any() for s in SETS):
+            continue                                    # nothing to split by (the same value for every song)
         print(f"\n== {name} ==  (synthetic / real)")
         top = {q: [col(bound, s, q, pick).mean() for s in SETS] for q in MEASURES}
         low = {q: [col(base, s, q, pick).mean() for s in SETS] for q in MEASURES}

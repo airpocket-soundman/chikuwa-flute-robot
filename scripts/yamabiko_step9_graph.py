@@ -266,6 +266,7 @@ def render(c, s, phase0, env0, gain, harm, noise, n, decay):
 
 
 FUSE = [False]                                           # train --fuse, check --fuse: the fixed step on the fused plant
+HERD = [None]                                            # yamabiko_step12_herd.py: several models' weights in one step
 
 
 def longest(model, data):
@@ -438,7 +439,8 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
     pitch_weight = float(getattr(args, "pitch_weight", 1.0))
     onset_weight = float(getattr(args, "onset_weight", 0.0) or 0.0)
     local_weight = float(getattr(args, "local_weight", 0.0) or 0.0)
-    own = {part: [q for q in model.part(part) if q.requires_grad] for part in ("actuator", "valve")}
+    herd = HERD[0]
+    own = {part: [q for q in (herd.part(part) if herd else model.part(part)) if q.requires_grad] for part in ("actuator", "valve")}
     p_step, p_flute, m_step = plant.step, plant.flute, actuator.motor.step
     if FUSE[0]:
         (p_step, p_flute), (m_step, _) = fused(plant, rigs), fused(actuator.motor, twin)
@@ -464,12 +466,15 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
     fr = score.get("free")
     w_pitch, w_air, w_pwm, last_pwm = [], [], [], [None]
     stats = {k: torch.zeros((), device=device, dtype=dtype) for k in ("play", "voice", "effort", "hit", "local_a", "local_v")}
+    if herd:                                             # every member's own play and hit (its rows of the batch)
+        stats.update({k: torch.zeros(herd.K, device=device, dtype=dtype) for k in ("m.play", "m.hit")})
     T = S["ref_c"].shape[1]
 
     def close(t0, t1):
         pw, aw = torch.stack(w_pitch, 1), torch.stack(w_air, 1)
         k = keep[:, t0:t1].to(dtype)
-        lp = (F.smooth_l1_loss(pw / 100, ref_c[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum() / S["n_keep"]
+        rows = (F.smooth_l1_loss(pw / 100, ref_c[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum(1)
+        lp = rows.sum() / S["n_keep"]
         loss = pitch_weight * lp
         if onset_weight:
             o = (ref_v[:, t0:t1] & ~keep[:, t0:t1]).to(dtype)
@@ -505,7 +510,11 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
                 stats["local_a"] += (F.smooth_l1_loss(pw / 100, in_c[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum() / S["n_keep"]
                 stats["local_v"] += (F.binary_cross_entropy(aw.clamp(1e-5, 1 - 1e-5), score["in_v"][:, t0:t1].to(dtype),
                                                             reduction="none") * i).sum() / S["n_in"]
-        stats["hit"] += (((pw.detach() - ref_c[:, t0:t1]).abs() <= 25).to(dtype) * k).sum() / S["n_keep"]
+        hits = (((pw.detach() - ref_c[:, t0:t1]).abs() <= 25).to(dtype) * k).sum(1)
+        stats["hit"] += hits.sum() / S["n_keep"]
+        if herd:
+            stats["m.play"] += rows.detach().view(herd.K, -1).sum(1) / S["n_keep"]
+            stats["m.hit"] += hits.view(herd.K, -1).sum(1) / S["n_keep"]
         w_pitch.clear(); w_air.clear(); w_pwm.clear()
 
     t0 = 0
@@ -559,6 +568,9 @@ def fixed_step(model, S, plant, args, params, opt=None):
     """One step on ``S``: the play with its backward, the clip and (with ``opt``) Adam.  ``S['tape']`` is read."""
     rigs, first = unpack(model, S, plant, S["ref_c"].shape[0])
     score, roots = None, []
+    herd = HERD[0]
+    if herd:
+        herd.refresh()                                   # the members' weights stacked for this step
     if "ear" in S:                                       # the upstream in the step: the score recalled with gradient,
         made = recall_fixed(model, S)                    # the play on leaves cut from it (as Step9.play's roots)
         score = dict(made)                               # (the soft voice a leaf itself: no node shared by the
@@ -584,7 +596,7 @@ def fixed_step(model, S, plant, args, params, opt=None):
             lm = memory_loss(*made["organ"])
             stats["organ"] = lm.detach()
             floor = float(getattr(args, "memory_floor", 0.0) or 0.0)
-            (weight * (F.relu(lm - floor) if floor else lm)).backward()
+            (weight * (herd.K if herd else 1) * (F.relu(lm - floor) if floor else lm)).backward()   # (a mean over all rows)
         else:                                            # watched all the same (11i: how far the score in between
             with torch.no_grad():                        # leaves the rule's once its loss is weakened)
                 stats["organ"] = memory_loss(*made["organ"])
@@ -592,8 +604,13 @@ def fixed_step(model, S, plant, args, params, opt=None):
         g = [q.grad for q in model.part(part) if q.grad is not None]
         if g:
             stats["grad." + part] = torch.sqrt(sum((x.float() ** 2).sum() for x in g))
+    if herd:
+        stats.update(herd.norms())
     if opt is not None:
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        if herd:
+            herd.clip(1.0)                               # every member's own clip
+        else:
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
     return stats
 
