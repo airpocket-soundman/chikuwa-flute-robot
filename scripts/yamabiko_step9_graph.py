@@ -132,6 +132,142 @@ class Seq:
         return self.x[key]
 
 
+FUSED = {}
+
+
+def fused(plant, params):
+    """``plant.step`` and ``plant.flute`` (DifferentiableMotorFlute) as two TorchScript functions over plain tensors:
+    the same formulas with the configuration's branches and constants written in, so that the fuser makes one GPU
+    kernel of each instead of some fifty small ones (and one of each backward).  Returns (step, flute) taking and
+    returning the plant's own dataclasses; ``check`` compares the gradients with the plant's own code."""
+    from flute_rl.yamabiko import physical_plant as pp
+    cfg = plant.config
+    band = params.deadband is not None and cfg.deadband > 0
+    key = (id(plant), band, params.tube_offset_m is None, params.temp_offset_c is None)
+    if key in FUSED:
+        return FUSED[key]
+    if cfg.flute_model != "closed_tube":
+        raise SystemExit("--fuse: only the closed tube is written out")
+    L = ["def step(pos, vel, tq, pwm, gain, tau, inertia, cf, vf, vmax, band):",
+         "    # type: (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor) -> Tuple[Tensor, Tensor, Tensor]",
+         "    pwm = pwm.clamp(-1.0, 1.0)"]
+    if band:
+        if cfg.kinetic_deadband_ratio != 1.0:
+            L += [f"    rest = torch.exp(-(vel / {pp.STICTION_SPEED!r}) ** 2)",
+                  f"    band = band * ({cfg.kinetic_deadband_ratio!r} + {1.0 - cfg.kinetic_deadband_ratio!r} * rest)"]
+        L += ["    excess = pwm.abs() - band"]
+        L += ([f"    excess = torch.nn.functional.softplus(excess / {cfg.soft_deadband!r}) * {cfg.soft_deadband!r}"]
+              if cfg.soft_deadband > 0 else ["    excess = torch.relu(excess)"])
+        L += ["    banded = torch.sign(pwm) * excess / (1.0 - band)",
+              "    pwm = pwm + (banded - pwm).detach()" if plant.deadband_gradient else "    pwm = banded"]
+    L += [f"    alpha = ({cfg.dt!r} / tau).clamp(max=1.0)",
+          "    tq = tq + alpha * (gain * pwm - tq)",
+          "    friction = cf * torch.tanh(vel / .015) + vf * vel",
+          "    acc = (tq - friction) / inertia",
+          f"    vel = torch.max(torch.min(vel + {cfg.dt!r} * acc, vmax), -vmax)",
+          f"    raw = pos + {cfg.dt!r} * vel",
+          "    pos = raw.clamp(0.0, 1.0)",
+          "    hit = ((raw <= 0.0) & (vel < 0.0)) | ((raw >= 1.0) & (vel > 0.0))"]
+    L += (["    pos = raw + (pos - raw).detach()", "    vel = vel - torch.where(hit, vel, torch.zeros_like(vel)).detach()"]
+          if plant.wall_gradient else ["    vel = torch.where(hit, torch.zeros_like(vel), vel)"])
+    L += ["    return pos, vel, tq", "",
+          "def flute(pos, air, offset, tube, temp):",
+          "    # type: (Tensor, Tensor, Tensor, Tensor, Tensor) -> Tuple[Tensor, Tensor]",
+          f"    length = ({cfg.effective_length_m!r} + tube - pos * {cfg.stroke_m!r}).clamp_min({cfg.min_length_m!r})",
+          f"    speed = (331.3 + 0.606 * ({cfg.temp_c!r} + temp)) * torch.ones_like(offset)",
+          "    period = 4.0 * length / speed",
+          f"    cents = 1200.0 * torch.log2(1.0 / period / {pp.A4_HZ!r}) + offset",
+          "    sounding = air >= .5"]
+    if cfg.overblow_cents is not None:
+        L += [f"    sounding = sounding & (cents <= {cfg.overblow_cents!r})"]
+    L += ["    return cents, sounding", ""]
+    torch._C._jit_set_texpr_fuser_enabled(True)          # the fuser for the GPU: without the override the functions
+    torch._C._jit_override_can_fuse_on_gpu(True)         # run as they are written (measured: 3.7 times the time)
+    unit = torch.jit.CompilationUnit("\n".join(L))
+    f_step, f_flute = unit.step, unit.flute
+    State = pp.PhysicalPlantState
+
+    def step(state, pwm, q):
+        return State(*f_step(state.position, state.velocity, state.torque, pwm, q.torque_gain, q.torque_tau_s, q.inertia,
+                             q.coulomb_friction, q.viscous_friction, q.max_velocity_strokes_s,
+                             q.deadband if band else q.inertia))
+
+    def flute(state, air, q):
+        zero = torch.zeros_like(q.flute_offset_cents)
+        return f_flute(state.position, air, q.flute_offset_cents, zero if q.tube_offset_m is None else q.tube_offset_m,
+                       zero if q.temp_offset_c is None else q.temp_offset_c)
+
+    FUSED[key] = step, flute
+    return FUSED[key]
+
+
+RENDER = []
+
+
+def fused_listener(listener):
+    """``EarListener._step`` with the sound's rendering (the three harmonics, the envelope, the noise mixed in) as one
+    TorchScript function; the rest is the listener's own code.  Set on the instance: ``listener.step`` calls it."""
+    import math
+    import types
+    from flute_rl.yamabiko.ear_hearing import HOP, SAMPLE_RATE, EarListenerState
+    if not RENDER:
+        torch._C._jit_set_texpr_fuser_enabled(True)
+        torch._C._jit_override_can_fuse_on_gpu(True)
+        RENDER.append(torch.jit.CompilationUnit(f"""
+def render(c, s, phase0, env0, gain, harm, noise, n, decay):
+    # type: (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor) -> Tuple[Tensor, Tensor, Tensor]
+    f = torch.where(s, 440.0 * 2.0 ** (c / 1200.0), torch.zeros_like(c))
+    phase = phase0[:, None] + {2.0 * math.pi!r} * f[:, None] * n[None] / {float(SAMPLE_RATE)!r}
+    y = harm[:, 0, None] * torch.sin(phase) + harm[:, 1, None] * torch.sin(2.0 * phase) + harm[:, 2, None] * torch.sin(3.0 * phase)
+    target = s.float()[:, None]
+    env = target + (env0[:, None] - target) * decay
+    return gain[:, None] * env * (.25 * y + .03 * noise), phase, env
+""").render)
+    render = RENDER[0]
+
+    def _step(self, cents, sounding, params, state, generator=None):
+        device = cents.device
+        history_cents = torch.cat([state.history_cents[:, 1:], (cents if self.grad else cents.detach())[:, None]], 1)
+        history_sounding = torch.cat([state.history_sounding[:, 1:], sounding[:, None]], 1)
+        delay = (torch.zeros_like(cents, dtype=torch.long) if params.hearing_delay_steps is None
+                 else params.hearing_delay_steps.clamp(0, self.queue - 1))
+        index = (self.queue - 1 - delay)[:, None]
+        c = history_cents.gather(1, index)[:, 0].float()
+        s = history_sounding.gather(1, index)[:, 0]
+        at_dev = ("render", str(device))
+        if at_dev not in INDEX:
+            n = self.n.to(device)
+            INDEX[at_dev] = (n, ((1.0 - self.a) ** n[None]), torch.arange(HOP, device=device)[None])
+        n, decay, span = INDEX[at_dev]
+        noise = TAPE.randn((c.shape[0], HOP), device=device, generator=generator)
+        y, phase, env = render(c, s, state.phase, state.env, state.gain, state.harm, noise, n, decay)
+        at = state.at
+        if self.bank is not None:
+            wrap = at + HOP >= len(self.bank)
+            at = torch.where(wrap, torch.zeros_like(at), at)
+            y = y + self.bank[at[:, None] + span]
+            at = at + HOP
+        buf = torch.cat([state.buf[:, HOP:], y.float()], 1)
+        self.code = self.ear.embed(buf)
+        out = self.ear.fc[2](self.code)
+        logits, v = out[:, :self.ear.config.bins], out[:, self.ear.config.bins]
+        heard, p = self.decode(logits, v)
+        new_phase, new_env = torch.remainder(phase[:, -1], 2 * math.pi), env[:, -1]
+        if self.soft:
+            heard = heard.to(cents.dtype)
+            return heard, p.to(cents.dtype), EarListenerState(history_cents, history_sounding, heard, new_phase, new_env, buf, at,
+                                                              state.gain, state.harm)
+        valid = p >= self.threshold
+        heard = torch.where(valid, heard.to(cents.dtype), state.last_cents)
+        return heard, valid, EarListenerState(history_cents, history_sounding, heard, new_phase, new_env, buf, at, state.gain, state.harm)
+
+    listener._step = types.MethodType(_step, listener)
+    return listener
+
+
+FUSE = [False]                                           # train --fuse, check --fuse: the fixed step on the fused plant
+
+
 def longest(model, data):
     """The longest song's ticks over the training data."""
     n = 0
@@ -204,7 +340,7 @@ def upstream_of(model, args):
 
 
 @torch.no_grad()
-def prepare(model, items, rigs, generator, plant, total, upstream=False):
+def prepare(model, items, rigs, generator, plant, total, upstream=False, bulk=False):
     """What a step reads, at the fixed length ``total`` ticks: the score as the memory recalls it (no gradient;
     with ``upstream`` what the memory reads instead, padded to the longest song), the reference, the masks, and
     every random number ``play`` would draw, in its order."""
@@ -240,8 +376,11 @@ def prepare(model, items, rigs, generator, plant, total, upstream=False):
     pos0 = torch.rand(B, generator=generator, device=dev, dtype=dtype) * .8
     first = listener.initial_state(B, dev, dtype, generator)
     tape = torch.zeros(total * model.k, B, ear_hearing.HOP, device=dev)      # the padding hears no noise: play draws
-    for i in range(T * model.k):                                             # only its own length's
-        tape[i] = torch.randn((B, ear_hearing.HOP), device=dev, generator=generator)
+    if bulk:                                                                 # one draw: other numbers than play's own
+        tape[:T * model.k] = torch.randn((T * model.k, B, ear_hearing.HOP), device=dev, generator=generator)   # order,
+    else:                                                                    # the same noise; 1316 small draws less
+        for i in range(T * model.k):                                         # only its own length's
+            tape[i] = torch.randn((B, ear_hearing.HOP), device=dev, generator=generator)
     w_voice = torch.ones_like(in_c)
     rest_weight = float(getattr(model.args, "rest_weight", 0.0) or 0.0)
     if rest_weight:
@@ -300,6 +439,11 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
     onset_weight = float(getattr(args, "onset_weight", 0.0) or 0.0)
     local_weight = float(getattr(args, "local_weight", 0.0) or 0.0)
     own = {part: [q for q in model.part(part) if q.requires_grad] for part in ("actuator", "valve")}
+    p_step, p_flute, m_step = plant.step, plant.flute, actuator.motor.step
+    if FUSE[0]:
+        (p_step, p_flute), (m_step, _) = fused(plant, rigs), fused(actuator.motor, twin)
+        if hasattr(listener, "ear"):
+            fused_listener(listener)
     with torch.no_grad():
         state = plant.initial_state(B, device, dtype)
         state.position = S["pos0"]
@@ -356,6 +500,11 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
                         if g is not None:
                             q.grad = g if q.grad is None else q.grad + g
             stats["local_a"] += la.detach(); stats["local_v"] += lo.detach()
+        elif "in_v" in score:                           # watched without the loss: the organs against what they were asked
+            with torch.no_grad():
+                stats["local_a"] += (F.smooth_l1_loss(pw / 100, in_c[:, t0:t1] / 100, beta=.25, reduction="none") * k).sum() / S["n_keep"]
+                stats["local_v"] += (F.binary_cross_entropy(aw.clamp(1e-5, 1 - 1e-5), score["in_v"][:, t0:t1].to(dtype),
+                                                            reduction="none") * i).sum() / S["n_in"]
         stats["hit"] += (((pw.detach() - ref_c[:, t0:t1]).abs() <= 25).to(dtype) * k).sum() / S["n_keep"]
         w_pitch.clear(); w_air.clear(); w_pwm.clear()
 
@@ -385,9 +534,9 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
         emit, air_sum = 0.0, 0.0
         for _ in range(model.k):
             queue.append(p_open); air = queue.pop(0); air_sum = air_sum + air
-            state = plant.step(state, pwm, rigs)
-            estimate = actuator.motor.step(estimate, pwm, twin)
-            emitted, sounding = plant.flute(state, (air >= .5).to(dtype), rigs)
+            state = p_step(state, pwm, rigs)
+            estimate = m_step(estimate, pwm, twin)
+            emitted, sounding = p_flute(state, (air >= .5).to(dtype), rigs)
             heard, valid, heard_state = listener.step(emitted, sounding, rigs, heard_state, None)
             valid = valid.to(dtype)
             emit = emit + emitted
@@ -436,6 +585,9 @@ def fixed_step(model, S, plant, args, params, opt=None):
             stats["organ"] = lm.detach()
             floor = float(getattr(args, "memory_floor", 0.0) or 0.0)
             (weight * (F.relu(lm - floor) if floor else lm)).backward()
+        else:                                            # watched all the same (11i: how far the score in between
+            with torch.no_grad():                        # leaves the rule's once its loss is weakened)
+                stats["organ"] = memory_loss(*made["organ"])
     for part in model.parts:                             # as the training logs them: before the clip
         g = [q.grad for q in model.part(part) if q.grad is not None]
         if g:
@@ -549,8 +701,12 @@ def train_run(train_args, mine):
         return {"synthetic": model.score(data["test"], args.spread, args.eval_chunk, args.truncate),
                 "real": model.score(data["real_test"], args.spread, args.eval_chunk, args.truncate)}
 
-    report = {"config": {**vars(args), "graph": bool(graph), "fixed_ticks": total}, "before": evaluate()}
-    print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
+    report = {"config": {**vars(args), "graph": bool(graph), "fixed_ticks": total}}
+    if mine.skip_before:                                 # a stage carrying on: the stage before scored these weights
+        report["before"] = {k: {"hit": 0.0} for k in ("synthetic", "real")}
+    else:
+        report["before"] = evaluate()
+        print(f"before: {report['before']}  {time.time() - started:.0f}s", flush=True)
     resets = [p for p in args.reset.split(",") if p]
     rates = {p: args.lr for p in parts}
     for item in (args.part_lr or "").split(","):
@@ -571,7 +727,7 @@ def train_run(train_args, mine):
         t = time.time()
         chosen = draw(model, data, args, rng, B)
         rigs = rigs_around(model.twin, B, args.spread, gen)
-        fresh = prepare(model, chosen, rigs, gen, plant, total, up)
+        fresh = prepare(model, chosen, rigs, gen, plant, total, up, bulk=not mine.same_noise)
         sync(dev); spent["prepare"] += time.time() - t; t = time.time()
         if graph:
             if g is None:
@@ -588,8 +744,6 @@ def train_run(train_args, mine):
         spent["step"] += time.time() - t
         norms = {p: stats.pop("grad." + p, 0.0) for p in model.parts}
         hit = stats.pop("hit")
-        if not getattr(args, "local_weight", 0):
-            stats.pop("local_a"); stats.pop("local_v")
         if not getattr(args, "effort_weight", 0):
             stats.pop("effort")
         log.append({"step": step, **stats, "hit": hit, "grad": norms})
@@ -635,6 +789,11 @@ def main():
     ap.add_argument("mode", choices=("check", "time", "train"))
     ap.add_argument("--eager", action="store_true", help="train: the fixed-shape step without the graph")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--fuse", action="store_true",
+                    help="the plant's and the motor model's step and the flute as fused TorchScript functions (fewer GPU kernels)")
+    ap.add_argument("--skip-before", action="store_true", help="train: no evaluation before the first step (use with --keep-last)")
+    ap.add_argument("--same-noise", action="store_true",
+                    help="train: the microphone's noise drawn step by step as Step9.play draws it (slower; the default draws it at once)")
     ap.add_argument("--batch", type=int, default=0, help="check, time: songs a step (default 8); train: the training's own --batch")
     ap.add_argument("--ticks", type=int, default=0, help="the fixed length in ticks (default: lead + the data's longest song + tail)")
     ap.add_argument("--repeat", type=int, default=5, help="time: steps measured of each kind")
@@ -650,6 +809,7 @@ def main():
                     help="check: the fixed step's reference pitch moved by this many cents (the comparison must then differ)")
     mine = ap.parse_args(argv[:cut_at])
     dev = mine.device
+    FUSE[0] = mine.fuse
     if mine.mode == "train":
         return train_run(argv[cut_at + 1:], mine)
     mine.batch = mine.batch or 8
