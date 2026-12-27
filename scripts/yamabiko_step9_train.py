@@ -291,6 +291,68 @@ class Wiring(torch.nn.Module):
         return self.v(torch.cat([bus, pwm[:, None]], 1))
 
 
+class MemWiring(torch.nn.Module):
+    """step12: the wires between the memory's reading, the hold and the key as maps that learn (the organs and the
+    superposed memory itself stay).  Three buses, each a stage further: (1) the read pitch x = (raw - mid) / half (mid: the middle of the score's range),
+    the read voice l = logit / 4 (cut at p = 1e-4) and its probability p -> the hold's two gate inputs and the
+    pitch it holds; (2) + the held pitch -> the key's pitch stream and its weights' stream (the key takes the
+    weights to the fourth power, cut to 0 .. 1); (3) + the key (cents / half, the same at every instant) -> the
+    pitch out ((cents - mid) / half) and the voice out (logit / 4).  ``built_*`` are the wires as built by hand
+    (7 of 27: the play is the base's up to the cut of the voice's logit); ``init``: wired | zero | random (the
+    built wiring's scale).  ``inner``: the memory's last hidden layer on every bus through maps of their own from
+    zero.  For step8r3's own start of the hold (profile start_fill false)."""
+
+    def __init__(self, hidden, init="wired", seed=0, inner=False):
+        super().__init__()
+        self.h, self.k, self.o = (torch.nn.Linear(n, m, bias=False) for n, m in ((3, 3), (4, 2), (5, 2)))
+        bh, bk, bo = torch.zeros(3, 3), torch.zeros(2, 4), torch.zeros(2, 5)
+        bh[0, 1] = bh[1, 2] = bh[2, 0] = 1.0           # gate <- l, p; the held pitch <- x
+        bk[0, 0] = bk[1, 2] = 1.0                       # the key's pitch <- x, its weights <- p
+        bo[0, 3] = bo[0, 4] = bo[1, 1] = 1.0            # pitch out <- held + key; voice out <- l
+        for name, b in (("h", bh), ("k", bk), ("o", bo)):
+            self.register_buffer(f"built_{name}", b)
+        kept = torch.random.get_rng_state()
+        torch.manual_seed(seed)
+        with torch.no_grad():
+            for lin, b in ((self.h, bh), (self.k, bk), (self.o, bo)):
+                if init == "wired":
+                    lin.weight.copy_(b)
+                elif init == "zero":
+                    lin.weight.zero_()
+                else:                                   # random: the built wiring's root mean square
+                    lin.weight.copy_(torch.randn_like(b) * b.pow(2).mean().sqrt())
+        torch.random.set_rng_state(kept)
+        self.inner = bool(inner)
+        if self.inner:
+            self.ih, self.ik, self.io = (torch.nn.Linear(hidden, m, bias=False) for m in (3, 2, 2))
+            for lin in (self.ih, self.ik, self.io):
+                torch.nn.init.zeros_(lin.weight)
+
+    def forward(self, recall, raw, vlog, hidden, mask):
+        from flute_rl.yamabiko.score_memory import RAW_HALF
+        RAW_MID = (recall.low + recall.high) / 2     # the pitches about the score's range's middle: no wire is inside it
+        p = torch.sigmoid(vlog)
+        pc = p.clamp(1e-4, 1 - 1e-4)
+        s = torch.stack([(raw - RAW_MID) / RAW_HALF, torch.log(pc / (1 - pc)) / 4, p], -1)
+        u = self.h(s) + (self.ih(hidden) if self.inner else 0)
+        g = torch.sigmoid(recall.hold(u[..., :2])[..., 0]).clamp(1e-4, 1 - 1e-4)
+        h = torch.zeros_like(raw[:, 0]); w = torch.zeros_like(h)
+        hs = []
+        for t in range(raw.shape[1]):
+            h = g[:, t] * u[:, t, 2] + (1 - g[:, t]) * h
+            w = g[:, t] + (1 - g[:, t]) * w
+            hs.append(h / w.clamp_min(1e-6))
+        s = torch.cat([s, torch.stack(hs, 1)[..., None]], -1)
+        u = self.k(s) + (self.ik(hidden) if self.inner else 0)
+        n = mask.sum(1).long()
+        shift = torch.stack([recall.key(RAW_MID + RAW_HALF * u[b, :n[b], 0], u[b, :n[b], 1].clamp(0, 1)) for b in range(len(n))])
+        s = torch.cat([s, (shift / RAW_HALF)[:, None, None].expand(-1, s.shape[1], 1)], -1)
+        u = self.o(s) + (self.io(hidden) if self.inner else 0)
+        cents = torch.clamp(RAW_MID + RAW_HALF * u[..., 0], recall.low, recall.high)
+        vout = 4 * u[..., 1]
+        return cents, torch.sigmoid(vout), raw, vout
+
+
 class Step9:
     def __init__(self, args, dev):
         self.dev, self.args = dev, args
@@ -365,9 +427,16 @@ class Step9:
         if getattr(args, "wiring", ""):                 # step12: the wires between the organs learn
             self.wiring = Wiring(self.actuator, self.valve, self.eval_plant.config.normalize, args.wiring, args.seed + 400,
                                  getattr(args, "wiring_inner", "")).to(dev)
+        self.mem_wiring = bool(getattr(args, "mem_wiring", ""))
+        if self.mem_wiring:                             # step12: the wires inside the memory's side learn
+            if self.tf or not self.recall.key_full or self.recall.fill_start:
+                raise SystemExit("--mem-wiring: for the superposed memory with the whole key from its network and the hold's own start")
+            self.recall.wires = MemWiring(memory.config.hidden, args.mem_wiring, args.seed + 500,
+                                          getattr(args, "mem_wiring_inner", "") == "on").to(dev)
         self.parts = (PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
                       + tuple(f"p_{n}" for n in names) + (("wiring",) if self.wiring is not None else ())
-                      + (("inner",) if self.wiring is not None and self.wiring.inner else ()))
+                      + (("inner",) if self.wiring is not None and self.wiring.inner else ())
+                      + (("mwiring",) if self.mem_wiring else ()) + (("minner",) if self.mem_wiring and self.recall.wires.inner else ()))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
 
     def modules(self):
@@ -383,6 +452,11 @@ class Step9:
             m["wiring"] = torch.nn.ModuleList([self.wiring.a, self.wiring.v])
             if self.wiring.inner:                       # the maps from the organs' states: a part of their own
                 m["inner"] = torch.nn.ModuleList([self.wiring.ia, self.wiring.iv])
+        if self.mem_wiring:
+            w = self.recall.wires
+            m["mwiring"] = torch.nn.ModuleList([w.h, w.k, w.o])
+            if w.inner:
+                m["minner"] = torch.nn.ModuleList([w.ih, w.ik, w.io])
         return m
 
     def actuator_width(self, live, woken=None, seed=0):
@@ -826,7 +900,11 @@ class Step9:
                    {"wiring": {k: v.detach().clone() for k, v in self.wiring.state_dict().items()}})}
 
     def load(self, st, skip=()):
-        self.recall.load_state_dict(st["memory"])
+        if self.mem_wiring:                          # a state without the memory's wires: --mem-wiring's stay
+            keep = {} if "mwiring" in skip else {k: v for k, v in st["memory"].items() if k.startswith("wires.")}
+            self.recall.load_state_dict({**{k: v for k, v in st["memory"].items() if not k.startswith("wires.")}, **keep}, strict=False)
+        else:
+            self.recall.load_state_dict({k: v for k, v in st["memory"].items() if not k.startswith("wires.")})
         import yamabiko_step12_units as units          # a narrower state goes into the first units of a wider net
         if "actuator" not in skip:                   # --fresh actuator: the one drawn afresh stays (any width)
             units.embed(self.actuator, st["actuator"])
@@ -941,6 +1019,11 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--mem-wiring", default="", choices=("", "wired", "zero", "random"),
+                    help="step12: the wires between the memory's reading, the hold, the key and the score out as maps that "
+                         "learn (the parts 'mwiring'; wired: as built, the base's play)")
+    ap.add_argument("--mem-wiring-inner", default="", choices=("", "on"),
+                    help="with --mem-wiring: the memory's last hidden layer on its buses through maps from zero (the part 'minner')")
     ap.add_argument("--wiring-inner", default="", choices=("", "on", "mixed"),
                     help="with --wiring: the actuator's and the valve's own states of the tick before on the bus too (maps from "
                          "zero); mixed: the same signals of another song of the batch (the control)")

@@ -144,6 +144,8 @@ class Recall(nn.Module):
             self.hidden = self.memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))   # as read_raw;
             out = self.memory.dec[-1](self.hidden)      # the decoder's last hidden layer kept (step9's shortcut)
             raw, vlog = RAW_MID + RAW_HALF * out[..., 0], out[..., 1]
+        if getattr(self, "wires", None) is not None:    # step12: the wires between the memory, the hold and the key learn
+            return self.wires(self, raw, vlog, self.hidden, mask)
         p = torch.sigmoid(vlog)
         n = mask.sum(1).long()
         shift = torch.stack([self.key(raw[b, :n[b]], p[b, :n[b]]) for b in range(len(n))])
