@@ -237,6 +237,13 @@ class Step9:
             self.actuator.head = nn.Sequential(*[Residual(h) for _ in range(deep)], *self.actuator.head).to(dev)
         self.valve = ValveNN.from_checkpoint(torch.load(args.valve, map_location=dev, weights_only=False),
                                              self.eval_plant.config.normalize, dev)
+        vwide = int(getattr(args, "valve_hidden", 0) or 0)
+        if vwide and vwide != self.valve.config.hidden:         # --valve-hidden: the same valve inside a wider one
+            import dataclasses
+            import yamabiko_step12_units as units
+            kept = {k: v.detach().clone() for k, v in self.valve.state_dict().items()}
+            self.valve = ValveNN(self.eval_plant.config.normalize, dataclasses.replace(self.valve.config, hidden=vwide)).to(dev)
+            units.embed(self.valve, kept)
         self.k = self.actuator.config.tick
         self.lead, self.tail = ticks(LEAD_STEPS, self.k), ticks(TAIL_STEPS, self.k)
         self.run, self.back = args.run_steps // self.k, -(-15 // self.k)
@@ -698,10 +705,11 @@ class Step9:
 
     def load(self, st, skip=()):
         self.recall.load_state_dict(st["memory"])
+        import yamabiko_step12_units as units          # a narrower state goes into the first units of a wider net
         if "actuator" not in skip:                   # --fresh actuator: the one drawn afresh stays (any width)
-            self.actuator.load_state_dict(st["actuator"])
+            units.embed(self.actuator, st["actuator"])
         if "valve" not in skip:
-            self.valve.load_state_dict(st["valve"])
+            units.embed(self.valve, st["valve"])
         if self.shortcut is not None and "shortcut" in st:
             self.shortcut.load_state_dict(st["shortcut"])
         if self.free is not None and "free" in st:
@@ -809,6 +817,11 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--valve-hidden", type=int, default=0, help="step12 (G2): the valve inside a net of this width (its units "
+                    "the first ones, the others at zero: the play unchanged)")
+    ap.add_argument("--live", default="", help="step12 (G2): the living units of the populations, e.g. a=64,v.gru=32 "
+                    "(a.inp, a.gru, a.head, v.inp, v.gru; a = the actuator's three, v = the valve's two), set after --reset and --init")
+    ap.add_argument("--woken", default="", help="with --live: the widths before - the units from there up to --live are woken")
     ap.add_argument("--actuator-live", type=int, default=0, help="step12 (G2): only this many of the actuator's units alive "
                     "(the rest at zero: they stay there), set after --reset and --init")
     ap.add_argument("--actuator-woken", type=int, default=-1, help="with --actuator-live: the width before - the units from it "
@@ -882,6 +895,9 @@ def main():
         again = [p for p in fresh if p in ("memory", "key", "hold")]
         if again:                                   # these sit inside the memory's state: drawn afresh once more after it
             model.reset(again, args.seed + 100)
+    if args.live:
+        import yamabiko_step12_units as units
+        model.living = units.apply(model, units.parse(args.live), units.parse(args.woken), args.seed + 300)
     if args.actuator_live:
         model.actuator_width(args.actuator_live, args.actuator_woken if args.actuator_woken >= 0 else None, args.seed + 300)
     if args.even_freqs:                             # after every load: a state kept with random ones does not undo it

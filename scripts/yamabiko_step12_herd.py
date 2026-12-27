@@ -168,7 +168,7 @@ def main():
     argv = sys.argv[1:]
     cut_at = argv.index("--")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("train", "check", "time"))
+    ap.add_argument("mode", choices=("train", "check", "time", "probe"))
     ap.add_argument("--members", required=True)
     ap.add_argument("--fuse", action="store_true")
     ap.add_argument("--skip-before", action="store_true")
@@ -226,6 +226,30 @@ def main():
             print(f"member {i} ({spec[i]['name']}): play {float(st['m.play'][i]):.6f} (single {want[i][1]:.6f}) "
                   f"hit {float(st['m.hit'][i]):.4f} (single {want[i][2]:.4f})  gradient against the single step: "
                   f"{G.compare(want[i][0], G.grads(own))}", flush=True)
+        return
+
+    if mine.mode == "probe":                             # step12 (G2): what the loss asks of the units just woken (--live,
+        import yamabiko_step12_units as units            # --woken): their outgoing weights' gradient over --repeat batches
+        seen = [{} for _ in members]
+        for _ in range(mine.repeat):
+            for q in params:
+                q.grad = None
+            G.fixed_step(hm, laid_out_k(fresh(), K), plant, args, params)
+            for i, m in enumerate(members):
+                for w, *_ in units.edges(m)[0]:
+                    if w.grad is not None:
+                        seen[i][id(w)] = seen[i].get(id(w), 0) + w.grad.detach().abs() / mine.repeat
+        for i, m in enumerate(members):
+            L, W = m.living
+            d = units.demand(m, seen[i], L, W)
+            before, out = units.weights(m, W), {}
+            for p, v in d.items():
+                cost = (units.weights(m, {**W, p: L[p]}) - before) / (L[p] - W[p])
+                out[p] = {"units": L[p] - W[p], "weights_a_unit": cost, "demand": float(v.mean()), "demand_a_weight": float(v.mean()) / cost,
+                          "each": [float(x) for x in v]}
+                print(f"member {i} ({spec[i]['name']}) {p}: {W[p]} -> {L[p]}  demand a unit {out[p]['demand']:.5f}  "
+                      f"a weight {out[p]['demand_a_weight']:.3e}  ({cost:.0f} weights a unit)", flush=True)
+            (folder / (spec[i]["name"] + ".probe.json")).write_text(json.dumps({"alive": W, "weights": before, "woken": out}, indent=1), encoding="utf-8")
         return
 
     rates = [rates_of(m, [p for p in (m.args.parts or ",".join(m.parts)).split(",") if p]) for m in members]
