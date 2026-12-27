@@ -320,8 +320,11 @@ def recall_fixed(model, S):
     hidden = memory.dec[:-1](torch.cat([r, G[:, None].expand(-1, r.shape[1], -1)], 2))
     out = memory.dec[-1](hidden)
     raw, vlog = train_e2e.RAW_MID + train_e2e.RAW_HALF * out[..., 0], out[..., 1]
-    p = torch.sigmoid(vlog)
-    cents = torch.clamp(recall.held(raw, p) + keys(recall, raw, p, mask)[:, None], recall.low, recall.high)
+    if getattr(recall, "wires", None) is not None:       # step12: the memory's side through its wires
+        cents, p, raw, vlog = recall.wires(recall, raw, vlog, hidden, mask, keys)
+    else:
+        p = torch.sigmoid(vlog)
+        cents = torch.clamp(recall.held(raw, p) + keys(recall, raw, p, mask)[:, None], recall.low, recall.high)
     asked = cents                                        # the memory's own loss reads the score before step12's key path
     if model.paths is not None and model.paths.on("key"):
         cents = torch.clamp(cents + model.paths.key(hidden, mask)[:, None], recall.low, recall.high)
@@ -640,7 +643,7 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free", "wiring", "inner") and not p.startswith("p_")]
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free", "wiring", "inner", "mwiring", "minner") and not p.startswith("p_")]
     if model.free is not None and not upstream_of(model, args):
         bad.append("--free without the memory, the key or the hold learning")
     for name in ("practice",):

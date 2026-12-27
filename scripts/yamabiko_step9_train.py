@@ -328,7 +328,8 @@ class MemWiring(torch.nn.Module):
             for lin in (self.ih, self.ik, self.io):
                 torch.nn.init.zeros_(lin.weight)
 
-    def forward(self, recall, raw, vlog, hidden, mask):
+    def forward(self, recall, raw, vlog, hidden, mask, keys=None):
+        """``keys``: every song's key at once (yamabiko_step9_graph.keys), instead of ``Recall.key`` song by song."""
         from flute_rl.yamabiko.score_memory import RAW_HALF
         RAW_MID = (recall.low + recall.high) / 2     # the pitches about the score's range's middle: no wire is inside it
         p = torch.sigmoid(vlog)
@@ -345,7 +346,10 @@ class MemWiring(torch.nn.Module):
         s = torch.cat([s, torch.stack(hs, 1)[..., None]], -1)
         u = self.k(s) + (self.ik(hidden) if self.inner else 0)
         n = mask.sum(1).long()
-        shift = torch.stack([recall.key(RAW_MID + RAW_HALF * u[b, :n[b], 0], u[b, :n[b], 1].clamp(0, 1)) for b in range(len(n))])
+        if keys is not None:
+            shift = keys(recall, RAW_MID + RAW_HALF * u[..., 0], u[..., 1].clamp(0, 1), mask)
+        else:
+            shift = torch.stack([recall.key(RAW_MID + RAW_HALF * u[b, :n[b], 0], u[b, :n[b], 1].clamp(0, 1)) for b in range(len(n))])
         s = torch.cat([s, (shift / RAW_HALF)[:, None, None].expand(-1, s.shape[1], 1)], -1)
         u = self.o(s) + (self.io(hidden) if self.inner else 0)
         cents = torch.clamp(RAW_MID + RAW_HALF * u[..., 0], recall.low, recall.high)
