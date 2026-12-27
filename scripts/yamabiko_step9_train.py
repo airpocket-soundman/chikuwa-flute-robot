@@ -206,9 +206,19 @@ class Wiring(torch.nn.Module):
     New against the built wiring: the valve's command to the actuator, the record and the motor's last command to
     the valve."""
 
-    def __init__(self, actuator, valve, normalize, init="wired", seed=0):
+    def __init__(self, actuator, valve, normalize, init="wired", seed=0, inner=""):
         super().__init__()
         ca = actuator.config
+        # --wiring-inner: the organs' own states of the tick before (the actuator's and the valve's GRU states) on the
+        # bus as well, through maps of their own that start at zero (ia, iv); "mixed": the same signals of another
+        # song of the batch (the row before) - as many wires with the same values, without what they say of this song
+        self.inner, self.mixed, self.rows = bool(inner), inner == "mixed", None
+        if self.inner:
+            e = actuator.cell.weight_hh.shape[1] + valve.cell.weight_hh.shape[1]
+            self.ia = torch.nn.Linear(e, actuator.inp.weight.shape[1], bias=False)
+            self.iv = torch.nn.Linear(e, valve.inp.weight.shape[1], bias=False)
+            with torch.no_grad():
+                self.ia.weight.zero_(); self.iv.weight.zero_()
         self.window, self.look, self.normalize = tuple(ca.window), tuple(ca.prev_look), [normalize]
         if not (ca.twin_free and ca.prev_play) or ca.positions or ca.song_slot or ca.current or ca.rig_memory:
             raise SystemExit("--wiring: for an actuator with the play before, without the twin's state and the other extras")
@@ -252,20 +262,32 @@ class Wiring(torch.nn.Module):
                 for lin, built in ((self.a, A), (self.v, V)):
                     lin.weight.copy_(torch.randn(built.shape, generator=g) * float(built.pow(2).mean().sqrt()))
 
-    def bus(self, cents, voice, t, heard, valid, pwm, prev_open, song):
+    def bus(self, cents, voice, t, heard, valid, pwm, prev_open, song, fast=None, h=None):
         n = self.normalize[0]; steps = cents.shape[1]; dtype = cents.dtype
         ids = [min(t + k, steps - 1) for k in self.window]
         look = [min(t + k, steps - 1) for k in self.look]
         v = valid.to(dtype)
         hn = n(heard) * v                               # the heard pitch counts as far as it is valid (twice in the gap,
         now = torch.stack([hn, v, n(cents[:, t]) * v, hn * v, pwm, prev_open], 1)       # as the organs were built)
-        return torch.cat([n(cents[:, ids]), voice[:, ids].to(dtype), now,
-                          song["err"][:, look], song["valid"][:, look], song["pwm"][:, look], song["has"][:, None]], 1)
+        out = [n(cents[:, ids]), voice[:, ids].to(dtype), now,
+               song["err"][:, look], song["valid"][:, look], song["pwm"][:, look], song["has"][:, None]]
+        if self.inner:
+            x = torch.cat([fast, h], 1).to(dtype)
+            if self.rows is not None:                   # in a herd: the members that mix, row by row
+                x = torch.where(self.rows[:, None], x.roll(1, 0), x)
+            elif self.mixed:
+                x = x.roll(1, 0)
+            out.append(x)
+        return torch.cat(out, 1)
 
     def inputs_a(self, bus):
-        return self.a(bus)
+        n = len(self.names)
+        return self.a(bus[:, :n]) + self.ia(bus[:, n:]) if self.inner else self.a(bus)
 
     def inputs_v(self, bus, pwm):
+        n = len(self.names)
+        if self.inner:
+            return self.v(torch.cat([bus[:, :n], pwm[:, None]], 1)) + self.iv(bus[:, n:])
         return self.v(torch.cat([bus, pwm[:, None]], 1))
 
 
@@ -341,9 +363,11 @@ class Step9:
             self.paths.closed = {n for n in (getattr(args, "paths_closed", "") or "").split(",") if n}
         self.wiring = None
         if getattr(args, "wiring", ""):                 # step12: the wires between the organs learn
-            self.wiring = Wiring(self.actuator, self.valve, self.eval_plant.config.normalize, args.wiring, args.seed + 400).to(dev)
+            self.wiring = Wiring(self.actuator, self.valve, self.eval_plant.config.normalize, args.wiring, args.seed + 400,
+                                 getattr(args, "wiring_inner", "")).to(dev)
         self.parts = (PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
-                      + tuple(f"p_{n}" for n in names) + (("wiring",) if self.wiring is not None else ()))
+                      + tuple(f"p_{n}" for n in names) + (("wiring",) if self.wiring is not None else ())
+                      + (("inner",) if self.wiring is not None and self.wiring.inner else ()))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
 
     def modules(self):
@@ -356,7 +380,9 @@ class Step9:
         if self.paths is not None:
             m.update({f"p_{n}": q for n, q in self.paths.p.items()})
         if self.wiring is not None:
-            m["wiring"] = self.wiring
+            m["wiring"] = torch.nn.ModuleList([self.wiring.a, self.wiring.v])
+            if self.wiring.inner:                       # the maps from the organs' states: a part of their own
+                m["inner"] = torch.nn.ModuleList([self.wiring.ia, self.wiring.iv])
         return m
 
     def actuator_width(self, live, woken=None, seed=0):
@@ -613,7 +639,7 @@ class Step9:
                     ear_code = None if ear_code is None else ear_code.detach()
             wr = self.wiring
             if wr is not None:                          # step12: the organs' inputs through the learnt wires
-                wbus = wr.bus(in_c, a_voice, t, heard, valid, pwm, prev, song)
+                wbus = wr.bus(in_c, a_voice, t, heard, valid, pwm, prev, song, fast, h)
                 xa = wr.inputs_a(wbus)
                 fast = actuator.cell(torch.tanh(actuator.inp(xa)), fast)
                 pwm = torch.tanh(actuator.head(fast)[:, 0])
@@ -811,7 +837,7 @@ class Step9:
         if self.free is not None and "free" in st:
             self.free.load_state_dict(st["free"])
         if self.wiring is not None and "wiring" in st and "wiring" not in skip:     # a state without wires: --wiring's stay
-            self.wiring.load_state_dict(st["wiring"])
+            self.wiring.load_state_dict(st["wiring"], strict=False)   # (a state without the inner maps: theirs stay zero)
         if self.paths is not None and "paths" in st:    # the paths the state has; the others stay at zero
             self.paths.load_state_dict(st["paths"], strict=False)
 
@@ -915,6 +941,9 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--wiring-inner", default="", choices=("", "on", "mixed"),
+                    help="with --wiring: the actuator's and the valve's own states of the tick before on the bus too (maps from "
+                         "zero); mixed: the same signals of another song of the batch (the control)")
     ap.add_argument("--wiring", default="", choices=("", "wired", "zero", "random"),
                     help="step12: the wires between the organs as weights (the part 'wiring') - wired: as built; zero, random: none given")
     ap.add_argument("--valve-hidden", type=int, default=0, help="step12 (G2): the valve inside a net of this width (its units "

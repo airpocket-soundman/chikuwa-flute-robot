@@ -107,6 +107,9 @@ class Herd:
             left = [n for n, _ in new.named_parameters()]
             if left:
                 raise SystemExit(f"{root}: weights outside Linear and GRU cells are not herded: {left}")
+            if root == "wiring" and any(r.mixed for r in roots):      # --wiring-inner mixed: member by member
+                b = members[0].args.batch
+                new.rows = torch.tensor([r.mixed for r in roots], device=members[0].dev).repeat_interleave(b)
             setattr(self.model, root, new)
         self.own = [[q for p in m.parts for q in m.part(p) if q.requires_grad] for m in members]
 

@@ -537,7 +537,7 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
         wr = getattr(model, "wiring", None)
         extra = fr is not None or ticking
         if wr is not None:                               # step12: the organs' inputs through the learnt wires
-            wbus = wr.bus(seq_c, seq_a, t, heard, valid, pwm, prev, song)
+            wbus = wr.bus(seq_c, seq_a, t, heard, valid, pwm, prev, song, fast, h)
             fast = actuator.cell(torch.tanh(actuator.inp(wr.inputs_a(wbus))), fast)
             pwm = torch.tanh(actuator.head(fast)[:, 0])
         else:
@@ -640,7 +640,7 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free", "wiring") and not p.startswith("p_")]
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free", "wiring", "inner") and not p.startswith("p_")]
     if model.free is not None and not upstream_of(model, args):
         bad.append("--free without the memory, the key or the hold learning")
     for name in ("practice",):
