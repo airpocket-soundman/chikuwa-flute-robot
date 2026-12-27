@@ -89,7 +89,7 @@ class Herd:
         self.members, self.K = members, len(members)
         self.layers = []
         self.model = copy.copy(members[0])
-        for root in ("recall", "actuator", "valve", "free", "paths"):
+        for root in ("recall", "actuator", "valve", "free", "paths", "wiring"):
             if getattr(members[0], root, None) is None:
                 continue
             roots = [getattr(m, root) for m in members]

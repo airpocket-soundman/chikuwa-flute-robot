@@ -195,6 +195,80 @@ class Paths(torch.nn.Module):
         return (sum(da) if da else None), (sum(dv) if dv else None)
 
 
+class Wiring(torch.nn.Module):
+    """step12: the wires between the organs as weights that learn.  Every tick the organs' outputs lie on one bus -
+    the score's pitch and voice at the look-ahead ticks (the memory), the heard pitch (times its validity), the
+    validity, and the score's pitch now and the heard pitch once more times the validity (the ear), the motor's command of the tick before (the
+    actuator), the valve's command of the tick before (the valve), the play before (the record) - and the actuator's
+    and the valve's input vectors are linear maps of the whole bus (the valve's also of this tick's motor command).
+    The organs themselves are as they are.  ``wired``: the maps that give the organs exactly the inputs they were
+    built with (the gap is the bus's score now minus the heard pitch, both times the validity); ``zero`` and ``random``: no wire is given.
+    New against the built wiring: the valve's command to the actuator, the record and the motor's last command to
+    the valve."""
+
+    def __init__(self, actuator, valve, normalize, init="wired", seed=0):
+        super().__init__()
+        ca = actuator.config
+        self.window, self.look, self.normalize = tuple(ca.window), tuple(ca.prev_look), [normalize]
+        if not (ca.twin_free and ca.prev_play) or ca.positions or ca.song_slot or ca.current or ca.rig_memory:
+            raise SystemExit("--wiring: for an actuator with the play before, without the twin's state and the other extras")
+        w, l = len(self.window), len(self.look)
+        self.names = ([f"pitch+{k}" for k in self.window] + [f"voice+{k}" for k in self.window]
+                      + ["heard", "valid", "pitch*valid", "heard*valid", "motor-1", "valve-1"]
+                      + [f"err+{k}" for k in self.look] + [f"had+{k}" for k in self.look] + [f"cmd+{k}" for k in self.look] + ["has"])
+        n = len(self.names)
+        fa, fv = actuator.inp.weight.shape[1], valve.inp.weight.shape[1]
+        self.a = torch.nn.Linear(n, fa, bias=False)
+        self.v = torch.nn.Linear(n + 1, fv, bias=False)             # the last column: this tick's motor command
+        A, V = torch.zeros(fa, n), torch.zeros(fv, n + 1)
+        at = {name: i for i, name in enumerate(self.names)}
+        for i in range(w):                                          # the actuator's inputs as NNTwinPerformer.features lays them
+            A[i, at[f"pitch+{self.window[i]}"]] = 1; A[w + i, at[f"voice+{self.window[i]}"]] = 1
+        o = 2 * w
+        A[o, at["heard"]] = 1; A[o + 1, at["valid"]] = 1
+        A[o + 2, at["pitch*valid"]] = 1; A[o + 2, at["heard*valid"]] = -1
+        A[o + 3, at["motor-1"]] = 1; A[o + 4, at["voice+0"]] = 1
+        o += 5
+        for j, name in enumerate(("err", "had", "cmd")):
+            for i in range(l):
+                A[o + j * l + i, at[f"{name}+{self.look[i]}"]] = 1
+        A[o + 3 * l, at["has"]] = 1
+        if valve.config.twin_free is False or fv != 2 * w + 5 or o + 3 * l + 1 != fa:
+            raise SystemExit("--wiring: the organs' inputs are not laid out as expected")
+        for i in range(w):                                          # the valve's as ValveNN.features
+            V[i, at[f"pitch+{self.window[i]}"]] = 1; V[w + i, at[f"voice+{self.window[i]}"]] = 1
+        o = 2 * w
+        V[o, at["heard"]] = 1; V[o + 1, at["valid"]] = 1
+        V[o + 2, at["pitch*valid"]] = 1; V[o + 2, at["heard*valid"]] = -1
+        V[o + 3, n] = 1; V[o + 4, at["valve-1"]] = 1
+        self.register_buffer("built_a", A.clone()); self.register_buffer("built_v", V.clone())
+        g = torch.Generator().manual_seed(seed)
+        with torch.no_grad():
+            if init == "wired":
+                self.a.weight.copy_(A); self.v.weight.copy_(V)
+            elif init == "zero":
+                self.a.weight.zero_(); self.v.weight.zero_()
+            else:                                                   # random: as many wires' worth of weight, anywhere
+                for lin, built in ((self.a, A), (self.v, V)):
+                    lin.weight.copy_(torch.randn(built.shape, generator=g) * float(built.pow(2).mean().sqrt()))
+
+    def bus(self, cents, voice, t, heard, valid, pwm, prev_open, song):
+        n = self.normalize[0]; steps = cents.shape[1]; dtype = cents.dtype
+        ids = [min(t + k, steps - 1) for k in self.window]
+        look = [min(t + k, steps - 1) for k in self.look]
+        v = valid.to(dtype)
+        hn = n(heard) * v                               # the heard pitch counts as far as it is valid (twice in the gap,
+        now = torch.stack([hn, v, n(cents[:, t]) * v, hn * v, pwm, prev_open], 1)       # as the organs were built)
+        return torch.cat([n(cents[:, ids]), voice[:, ids].to(dtype), now,
+                          song["err"][:, look], song["valid"][:, look], song["pwm"][:, look], song["has"][:, None]], 1)
+
+    def inputs_a(self, bus):
+        return self.a(bus)
+
+    def inputs_v(self, bus, pwm):
+        return self.v(torch.cat([bus, pwm[:, None]], 1))
+
+
 class Step9:
     def __init__(self, args, dev):
         self.dev, self.args = dev, args
@@ -265,8 +339,11 @@ class Step9:
             self.paths = Paths(names, memory.config.hidden, ear.config.hidden if ear is not None else 1,
                                self.actuator.config.hidden, self.valve.config.hidden, self.eval_plant.config.normalize).to(dev)
             self.paths.closed = {n for n in (getattr(args, "paths_closed", "") or "").split(",") if n}
+        self.wiring = None
+        if getattr(args, "wiring", ""):                 # step12: the wires between the organs learn
+            self.wiring = Wiring(self.actuator, self.valve, self.eval_plant.config.normalize, args.wiring, args.seed + 400).to(dev)
         self.parts = (PARTS + (("shortcut",) if self.shortcut is not None else ()) + (("free",) if self.free is not None else ())
-                      + tuple(f"p_{n}" for n in names))
+                      + tuple(f"p_{n}" for n in names) + (("wiring",) if self.wiring is not None else ()))
         self.start = {p: [q.detach().clone() for q in self.part(p)] for p in self.parts}
 
     def modules(self):
@@ -278,6 +355,8 @@ class Step9:
             m["free"] = self.free
         if self.paths is not None:
             m.update({f"p_{n}": q for n, q in self.paths.p.items()})
+        if self.wiring is not None:
+            m["wiring"] = self.wiring
         return m
 
     def actuator_width(self, live, woken=None, seed=0):
@@ -532,8 +611,23 @@ class Step9:
                 if ticking:
                     ps = px.cut(ps)
                     ear_code = None if ear_code is None else ear_code.detach()
-            xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
-            if sc is None and (fr is not None or ticking):      # as act and step, the free signals and step12's paths
+            wr = self.wiring
+            if wr is not None:                          # step12: the organs' inputs through the learnt wires
+                wbus = wr.bus(in_c, a_voice, t, heard, valid, pwm, prev, song)
+                xa = wr.inputs_a(wbus)
+                fast = actuator.cell(torch.tanh(actuator.inp(xa)), fast)
+                pwm = torch.tanh(actuator.head(fast)[:, 0])
+                if played is not None:
+                    played.append(pwm.detach())
+                if effort_weight and train:
+                    w_pwm.append(pwm)
+                h = valve.cell(torch.tanh(valve.inp(wr.inputs_v(wbus, pwm))), h)
+                p_open = torch.sigmoid(valve.out(h)[:, 0])
+            else:
+                xa = actuator.features(in_c, a_voice, t, heard, valid, pwm, estimate, twin, song)
+            if wr is not None:
+                pass
+            elif sc is None and (fr is not None or ticking):    # as act and step, the free signals and step12's paths
                 da, dv = self.free(fr[:, t], fr[:, min(t + AHEAD, T - 1)]) if fr is not None else (0.0, 0.0)   # added
                 if ticking:                                                                                      # before
                     pa, pv = px.tick(t, T, in_c, a_voice.to(dtype), heard, valid, fast, h, ear_code, ps)         # the tanh
@@ -701,7 +795,9 @@ class Step9:
                 **({} if self.free is None else
                    {"free": {k: v.detach().clone() for k, v in self.free.state_dict().items()}}),
                 **({} if self.paths is None else
-                   {"paths": {k: v.detach().clone() for k, v in self.paths.state_dict().items()}})}
+                   {"paths": {k: v.detach().clone() for k, v in self.paths.state_dict().items()}}),
+                **({} if self.wiring is None else
+                   {"wiring": {k: v.detach().clone() for k, v in self.wiring.state_dict().items()}})}
 
     def load(self, st, skip=()):
         self.recall.load_state_dict(st["memory"])
@@ -714,6 +810,8 @@ class Step9:
             self.shortcut.load_state_dict(st["shortcut"])
         if self.free is not None and "free" in st:
             self.free.load_state_dict(st["free"])
+        if self.wiring is not None and "wiring" in st and "wiring" not in skip:     # a state without wires: --wiring's stay
+            self.wiring.load_state_dict(st["wiring"])
         if self.paths is not None and "paths" in st:    # the paths the state has; the others stay at zero
             self.paths.load_state_dict(st["paths"], strict=False)
 
@@ -817,6 +915,8 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--wiring", default="", choices=("", "wired", "zero", "random"),
+                    help="step12: the wires between the organs as weights (the part 'wiring') - wired: as built; zero, random: none given")
     ap.add_argument("--valve-hidden", type=int, default=0, help="step12 (G2): the valve inside a net of this width (its units "
                     "the first ones, the others at zero: the play unchanged)")
     ap.add_argument("--live", default="", help="step12 (G2): the living units of the populations, e.g. a=64,v.gru=32 "

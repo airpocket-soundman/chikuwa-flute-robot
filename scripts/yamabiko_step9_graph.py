@@ -534,9 +534,17 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
             if ticking:
                 ps = px.cut(ps)
                 ear_code = None if ear_code is None else ear_code.detach()
-        xa = actuator.features(seq_c, seq_a, t, heard, valid, pwm, estimate, twin, song)
+        wr = getattr(model, "wiring", None)
         extra = fr is not None or ticking
-        if extra:                                        # as Step9.play: the free signals and step12's paths before the tanh
+        if wr is not None:                               # step12: the organs' inputs through the learnt wires
+            wbus = wr.bus(seq_c, seq_a, t, heard, valid, pwm, prev, song)
+            fast = actuator.cell(torch.tanh(actuator.inp(wr.inputs_a(wbus))), fast)
+            pwm = torch.tanh(actuator.head(fast)[:, 0])
+        else:
+            xa = actuator.features(seq_c, seq_a, t, heard, valid, pwm, estimate, twin, song)
+        if wr is not None:
+            pass
+        elif extra:                                        # as Step9.play: the free signals and step12's paths before the tanh
             da, dv = model.free(fr[:, t], fr[:, min(t + train.AHEAD, T - 1)]) if fr is not None else (0.0, 0.0)
             if ticking:
                 pa, pv = px.tick(t, T, in_c, a_voice, heard, valid, fast, h, ear_code, ps)
@@ -547,8 +555,8 @@ def play_fixed(model, S, rigs, first, plant, truncate, voice_weight, score=None)
             pwm, fast = actuator.act(xa, fast)
         if effort_weight:
             w_pwm.append(pwm)
-        xv = valve.features(seq_c, seq_v, t, heard, valid, pwm, estimate, prev)
-        if extra:
+        xv = wr.inputs_v(wbus, pwm) if wr is not None else valve.features(seq_c, seq_v, t, heard, valid, pwm, estimate, prev)
+        if extra and wr is None:
             h = valve.cell(torch.tanh(valve.inp(xv) + dv), h)
             p_open = torch.sigmoid(valve.out(h)[:, 0])
         else:
@@ -632,7 +640,7 @@ def fixed_step(model, S, plant, args, params, opt=None):
 
 
 def unsupported(model, args, parts):
-    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free") and not p.startswith("p_")]
+    bad = [p for p in parts if p not in ("memory", "key", "hold", "actuator", "valve", "free", "wiring") and not p.startswith("p_")]
     if model.free is not None and not upstream_of(model, args):
         bad.append("--free without the memory, the key or the hold learning")
     for name in ("practice",):
