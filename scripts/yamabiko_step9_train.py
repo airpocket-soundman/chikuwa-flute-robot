@@ -1023,6 +1023,11 @@ def main():
                     help="with --eval-only: score again with these outputs swapped for the score's own, each a "
                          "comma-separated set of pitch (the recalled pitch), key (the best key for the recalled pitch), "
                          "voice (sound or rest), hearing (the flute's pitch heard at once and exactly)")
+    ap.add_argument("--wire-penalty", type=float, default=0.0,
+                    help="step12, in the herd: after every step the wiring's weights shrink toward zero by the wiring's rate times this "
+                         "and stop at zero (a penalty on the wires' sizes as a proximal step: pruning while learning)")
+    ap.add_argument("--wire-keep-zeros", action="store_true",
+                    help="step12, in the herd: the wiring's weights that are zero at the start stay zero (learning under a fixed pruning)")
     ap.add_argument("--mem-wiring", default="", choices=("", "wired", "zero", "random"),
                     help="step12: the wires between the memory's reading, the hold, the key and the score out as maps that "
                          "learn (the parts 'mwiring'; wired: as built, the base's play)")

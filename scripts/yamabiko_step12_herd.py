@@ -259,6 +259,22 @@ def main():
     for i, r in enumerate(rates):
         print(f"member {i} ({spec[i]['name']}): learning rates {r}", flush=True)
     opt = torch.optim.Adam([{"params": m.part(p), "lr": r[p]} for m, r in zip(members, rates) for p in r], capturable=cuda)
+    # step12, pruning while learning: after a step a member's wires shrink toward zero by its wiring's rate times
+    # --wire-penalty and stop there (the proximal step of a penalty on their sizes), and with --wire-keep-zeros the
+    # wires that were zero at the start are put back to zero
+    thin = [(i, [q for q in m.part("wiring")], rates[i].get("wiring", 0.0) * m.args.wire_penalty,
+             [q.detach() != 0 for q in m.part("wiring")] if m.args.wire_keep_zeros else None)
+            for i, m in enumerate(members) if "wiring" in m.parts and (m.args.wire_penalty or m.args.wire_keep_zeros)]
+
+    def thinned():
+        with torch.no_grad():
+            for _, ws, by, masks in thin:
+                for j, q in enumerate(ws):
+                    if by:
+                        q.copy_(torch.sign(q) * (q.abs() - by).clamp_min(0))
+                    if masks is not None:
+                        q.mul_(masks[j])
+
     started = time.time()
 
     def evaluate(m):
@@ -306,6 +322,8 @@ def main():
             opt.zero_grad(set_to_none=True)
             stats = G.fixed_step(hm, S, plant, args, params, opt)
         each = {k: [float(x) for x in v] for k, v in stats.items() if k.startswith(("m.", "g."))}
+        if thin:
+            thinned()
         spent["step"] += time.time() - t
         for i in range(K):
             logs[i].append({"step": step, "play": each["m.play"][i], "hit": each["m.hit"][i], "grad": each["m.grad"][i],
@@ -320,6 +338,8 @@ def main():
                 s["drift"] = m.drift()
                 s["size"] = {p: float(torch.sqrt(sum((q.detach() ** 2).sum() for q in m.part(p))))     # how far a path has opened
                              for p in m.parts if p.startswith("p_")}
+                if "wiring" in m.parts:
+                    s["wires"] = int(sum((q.detach() != 0).sum() for q in m.part("wiring")))
                 history[i].append({"step": step, **s})
                 print(f"member {i} ({spec[i]['name']}) eval {step}: {s}  {time.time() - started:.0f}s", flush=True)
                 save(i, {"step": step, **s})
