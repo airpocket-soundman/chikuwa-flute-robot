@@ -175,6 +175,8 @@ def main():
     ap.add_argument("--members", required=True)
     ap.add_argument("--fuse", action="store_true")
     ap.add_argument("--skip-before", action="store_true")
+    ap.add_argument("--score-data", default="", help="train: score on this cache's held-out songs instead of --data's own "
+                    "(training on another length of songs, scored on the songs of the runs it is compared with)")
     ap.add_argument("--batch", type=int, default=0, help="check, time: songs a member (default: the training's --batch)")
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--ticks", type=int, default=0)
@@ -277,9 +279,16 @@ def main():
 
     started = time.time()
 
+    held = data
+    if mine.score_data:
+        other = torch.load(mine.score_data, weights_only=False)
+        held = {"test": other["test"], "real_test": other["real_test"]}
+        del other
+        print(f"scored on {mine.score_data}: {len(held['test'])} + {len(held['real_test'])} held out", flush=True)
+
     def evaluate(m):
-        return {"synthetic": m.score(data["test"], m.args.spread, m.args.eval_chunk, m.args.truncate),
-                "real": m.score(data["real_test"], m.args.spread, m.args.eval_chunk, m.args.truncate)}
+        return {"synthetic": m.score(held["test"], m.args.spread, m.args.eval_chunk, m.args.truncate),
+                "real": m.score(held["real_test"], m.args.spread, m.args.eval_chunk, m.args.truncate)}
 
     if mine.mode == "time":
         S = laid_out_k(fresh(), K)
