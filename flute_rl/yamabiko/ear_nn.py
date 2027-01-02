@@ -127,6 +127,10 @@ class Ear:
         self.convs = sorted({k.split(".")[1] for k in self.a if k.startswith("ear.conv")}, key=lambda s: int(s[4:]))
         self.fcs = sorted({k.split(".")[1] for k in self.a if k.startswith("ear.fc")}, key=lambda s: int(s[2:]))
         self.threshold = voiced_threshold
+        # every convolution as one matrix product: (out, in * kernel) @ the gathered columns (in * kernel, n)
+        self.flat = {name: np.ascontiguousarray(self.a[f"ear.{name}.w"].reshape(self.a[f"ear.{name}.w"].shape[0], -1))
+                     for name in self.convs}
+        self.gather = {}
 
     def forward(self, x):
         return self._run(x)[0]
@@ -145,9 +149,13 @@ class Ear:
             w, b, s = self.a[f"ear.{name}.w"], self.a[f"ear.{name}.b"], int(self.a[f"ear.{name}.stride"])
             k = w.shape[2]
             n = (h.shape[1] - k) // s + 1
-            idx = np.arange(k)[None, :] + s * np.arange(n)[:, None]          # (n, k)
-            cols = h[:, idx]                                                 # (cin, n, k)
-            h = np.maximum(np.einsum("oik,ink->on", w, cols) + b[:, None], 0.0)
+            take = self.gather.get((name, h.shape))
+            if take is None:                                                 # where each column's samples lie in h
+                idx = np.arange(k)[:, None] + s * np.arange(n)[None, :]      # (k, n)
+                take = (np.arange(h.shape[0])[:, None, None] * h.shape[1] + idx[None]).reshape(-1, n)
+                self.gather[(name, h.shape)] = take
+            cols = h.ravel().take(take)                                      # (cin * k, n)
+            h = np.maximum(self.flat[name] @ cols + b[:, None], 0.0)
         z = h.reshape(-1)
         if self.level:
             z = np.append(z, np.float32(level_feature(rms)))
